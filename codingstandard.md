@@ -91,7 +91,7 @@ RTC(100ms) 등 인터럽트 서비스 루틴은 아래 항목만 허용한다:
 ## 6. 데이터/패킷 규칙
 
 - **RAW 보존 원칙**: MCU는 3파장(640/680/950nm) raw intensity를 가공 없이 그대로 전송/저장한다. Δ[H2O] 등 파생값 계산은 PC/Server 몫이다. 펌웨어에서 임의로 필터링·보정한 값만 내보내는 코드는 금지한다.
-- 패킷 필드 순서와 타입은 `architecture.md` §4의 표를 그대로 따른다 (timestamp 32bit us, seq, raw×3, gain/integration, LED duty, battery, status, fw version).
+- 패킷 필드 순서와 타입은 `architecture.md` §4의 표를 그대로 따른다 (timestamp 32bit ms 공유 tick(v1.0.1~, 이전 32bit us), seq, raw×3, gain/integration, LED duty, battery, status, fw version).
 - Gain/Integration Time은 초기 버전에서 **고정값**을 사용한다. 런타임에 값이 바뀌는 코드를 작성해야 한다면, 반드시 변경 시점과 값을 패킷/로그에 함께 기록하는 코드를 같이 추가한다 (누락 시 리뷰 반려 사유).
 - Diagnostic telemetry(카운터류)는 오버플로/에러 발생 시 **silent하게 버리지 않는다** — 반드시 `dropped_sample_count` 등 관련 카운터를 증가시키거나 flag를 설정하는 코드가 함께 있어야 한다.
 

@@ -22,10 +22,12 @@ extern struct k_sem sem_i2c_ready;
 /* RTC 드라이버 초기화 + 100ms(5-frame Bresenham 보정) 주기 시작 */
 module_err_t m_i2c_rtc_init(void);
 module_err_t m_i2c_rtc_start(void);
-module_err_t m_i2c_rtc_stop(void);
 
-/* I2C Task에서 샘플 타임스탬프로 쓸 32bit us 타임스탬프 조회 (S2 관례) */
-uint32_t m_i2c_rtc_get_timestamp_us(void);
+/* 100ms 그리드를 지금부터 first_delay_ticks(32.768kHz tick) 뒤 첫 인터럽트로 다시 시작한다.
+ * I2C Task 컨텍스트 전용(ISR 금지), 블로킹 없음. 대기 중이던 sem_i2c_ready 신호는 버린다.
+ * RTC CC 설정 여유를 위해 RTC_RESTART_MIN_DELAY_TICKS 미만은 그 값으로 올린다. */
+#define RTC_RESTART_MIN_DELAY_TICKS 3U
+module_err_t m_i2c_rtc_restart(uint32_t first_delay_ticks);
 
 #ifdef __cplusplus
 }

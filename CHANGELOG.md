@@ -990,6 +990,89 @@
     없음). **하드웨어 검증 미실시** — BLE 실측 전류소비 변화(AT-06)는 별도 확인 필요
     (효과가 있더라도 매우 작을 것으로 예상, 리스크 낮은 정정 성격).
 
+## (버전 미정) 측정 경과 시간 추가 (2026-11-20, main 작업 트리 — 미커밋)
+
+- **[프로토콜 변경] DATA0/DATA1 헤더에 측정 경과 시간 추가 (BLE_PROTOCOL_VERSION 5 → 6)** — 사용자 결정: 레코드가 아니라
+  notify 헤더에 1회, 값은 "측정 시작 후 경과 시간".
+  - 프레임: `[sample_count u8][meas_elapsed_ms u32 LE] + N × 14B 레코드`(헤더 1 → 5바이트, 레코드·CONFIG는 그대로).
+  - `meas_elapsed_ms` = 이 프레임 **첫 레코드**의 측정 경과 시간. 측정 시작 = 연결 후 첫 CONFIG 적용 시점(그리드 정렬과
+    같은 시점), 디바이스 `k_uptime` 기준이라 재싱크로 바뀌지 않는다. 첫 CONFIG 전과 STANDBY 진입 후 재연결 전까지는 0,
+    연결이 끊긴 grace 기간에는 계속 센다. u32 ms라 약 49.7일 뒤 wrap.
+  - 나머지 레코드 값은 앱이 `meas_elapsed_ms + (timestamp_ms[i] − timestamp_ms[0])`로 구한다. 같은 프레임 안에서 재싱크가
+    일어나면 재싱크 보정량만큼 어긋난다.
+  - 구현: `nirs_sample_t.meas_elapsed_ms` 추가(적분 완료 시점에 `timestamp_ms`와 같이 기록), `m_i2c.c`의 `s_meas_started`/
+    `s_meas_start_ms`(I2C 태스크 안에서만 접근), `m_ble_proto_encode_batch()`가 헤더에 첫 샘플 값을 기록.
+  - `m_ble.c` 배치 크기 계산에서 헤더 길이를 빼도록 수정 — 기존 식(`payload / 14`)은 헤더를 빼지 않아 작은 MTU에서 프레임이
+    ATT payload를 넘을 수 있었다(MTU 247은 v5·v6 모두 17개로 같음).
+  - 앱 영향: v5 파서로는 레코드 offset이 4바이트 밀려 읽히므로 앱 파서를 같이 바꿔야 한다(하위 호환 없음).
+  - RAM +953B(`s_ring_buffer` 220×4B, `s_batch` 17×4B) → 92.50% → 93.97%, Flash 75.34%.
+  - **빌드 검증 완료**(`west build -b nrf52dk/nrf52832 Application -d Application/build_proto_v6 -p always`, 경고 없음).
+    **미검증**: 실보드 BLE 패킷(헤더 값, 0→증가, STANDBY 후 0 복귀, 재싱크 후 연속성), 앱 파싱.
+  - `Application/VERSION`은 그대로(현재 1.0.1+1)라 이 빌드의 버전 표기는 v1.0.1-1과 같다 — 버전은 사용자 결정 대기.
+
+## v1.0.1 CERT 640/680/980 (2026-11-09, main 작업 트리 — 미커밋, **인증 시험용 LED 단독 연속 점등**)
+
+- **[빌드 옵션 추가] `CONFIG_APP_CERT_LED_ONLY`(신규 `Application/Kconfig`, 기본 -1 = 기존 동작 그대로)** — 0/1/2이면
+  부팅 직후부터 640/680/980nm LED 1개만 100% duty로 계속 켠다. 전원 SW1은 MCU가 읽을 수 없어서(pinmap.md §6)
+  "SW 누르면" = 전원 인가 즉시로 구현.
+  - `m_i2c.c`: `cert_led_only_run()` — `i2c_init()` 대신 LED init 후 지정 LED만 켜고 alive 보고만 반복. AS7341·RTC를
+    시작하지 않아 버전 점멸·순차 점등·BLE 점멸·측정·STANDBY·BLE CONFIG 반영이 전부 실행되지 않는다.
+    `sem_i2c_init_done`은 줘서 BLE/SMP(OTA)는 그대로 동작(정식 FW로 OTA 복귀 가능).
+  - `main.c`: 이 빌드에서는 부팅 진단용 LED1/LED2 강제 점등을 건너뜀(지정 LED 외 점등 방지).
+  - 빌드별 conf: `cert_led_640.conf` / `cert_led_680.conf` / `cert_led_980.conf` — BLE 이름 `TedNeuro_CERT_640/680/980`,
+    MCUboot 버전 `1.0.1+640/680/980`. `Application/VERSION`·`config_app.h`·`prj.conf`는 변경 없음.
+- **빌드 검증 완료**: `west build -b nrf52dk/nrf52832 Application -d Application/build_cert_<wl> -p always --
+  -DEXTRA_CONF_FILE=<abs>/cert_led_<wl>.conf`, 산출물 `Application/build_release_cert/`. **플래시·OTA·LED 점등 실측 미실시.**
+
+## v1.0.1-1 (2026-11-02, main 작업 트리 — 미커밋, **전파 인증 시험용**)
+
+- **[기능 변경] CONFIG active == cycle이면 LED 연속 점등(전파 인증 시험 대응, 사용자 결정)** — 기존에는 active = cycle =
+  적분시간으로 맞춰도 LED가 점멸했다. 원인은 게이팅 `else`(active == cycle이면 진입하지 않음)가 아니라 ① lit 측정 끝마다
+  `acquire_common()`에서 LED 소등, ② lit 3개마다 LED를 끄고 적분시간만큼 dark 측정 두 가지였다.
+  - `m_i2c.c`: `s_led_continuous` 추가 — `apply_pending_ble_config()`에서 `active_ticks == cycle_ticks`이면 true. true면
+    lit 끝 소등과 dark 프레임을 건너뛴다(**dark 데이터 없음**). CONFIG를 받기 전 기본 게이팅(1/1 tick)에는 적용되지 않는다.
+    CONFIG 적용 로그에 `led_continuous=%d` 추가.
+  - 버전: `Application/VERSION` VERSION_TWEAK=1(MCUboot `1.0.1+1`), BLE 이름 `TedNeuro_v1.0.1-1`. `config_app.h
+    FW_VERSION_*`는 tweak 자리가 없어 그대로(fw_version `0x1001`).
+- **빌드 검증 완료**: `west build -b nrf52dk/nrf52832 Application -d Application/build_v101_1_rftest -p always`, C 컴파일
+  경고·에러 없음(기존 Kconfig `UART_CONSOLE`·MCUboot 디버그 키 경고만), `version_MCUBOOT 1.0.1+1`, App Flash 75.29%
+  (163,196B)/RAM 92.50%. 산출물 `Application/build_release_v1.0.1-1/`. **플래시·OTA·LED 연속 점등 실측 미실시.**
+
+## v1.0.1 (2026-10-28, main 작업 트리 — 미커밋)
+
+- **[신규 기능] 앱–디바이스 time sync (BLE_PROTOCOL_VERSION 4 → 5)** — 설계 근거: `TedNeuro/docs/`의
+  `fNIRS_AS7341_CONFIG_v3_20261027.png`, `fNIRS_Data_Record_v3_20261027.png`, `fNIRS_TimeSync_Data_Flow_20261027.png`
+  (2026-10-27 사용자 검토 완료).
+  - **AS7341_CONFIG 10 → 12바이트**: 미사용 location interval(구 offset 1)·LED4 PWM(구 offset 5) 삭제, offset 8-11에
+    `sync_tick_ms`(u32 LE) 추가. LED1~3 = offset 1-3, cycle = 4-5, active = 6-7. 길이 ≠ 12 write는 거부(구 10바이트
+    앱과 하위 호환 없음, 앱·FW 동시 변경 필요). read는 마지막으로 받은 12바이트(sync_tick_ms 없으면 0).
+  - **공유 tick**: write 콜백에서 즉시 `m_ctrl_set_shared_tick()`로 기준점(`k_uptime_get_32()`)을 잡고,
+    `m_ctrl_get_shared_tick_ms()` = sync_tick_ms + 경과 ms. 두 값은 spinlock으로 묶음(BT RX 스레드 쓰기 / I2C Task
+    읽기). Acquisition↔BLE 직접 결합 금지 원칙에 따라 m_ctrl에 둠. CONFIG를 받기 전에는 부팅 후 경과 ms.
+  - **레코드 timestamp_us → timestamp_ms**(크기·오프셋 동일, `nirs_sample_t` 필드명도 변경). 찍는 시점을 측정 시작
+    (RTC tick 이론값, 100ms 단위)에서 **센서 읽기 완료 시점(1ms 단위 실측)**으로 옮김 — I2C 읽기 시간만큼 적분 완료보다
+    늦게 찍힘(미측정).
+  - **다크 프레임 seq = 직전 lit의 seq**(bit31만 1). 기존에는 다크도 seq를 하나씩 받았음. 다크는 항상 lit 직후에만
+    측정되므로 `s_seq_num - 1`로 처리.
+  - **연동 직후 100ms 그리드 재시작(사용자 결정)**: 연결 후 첫 CONFIG를 적용할 때 RTC2를 재시작해(`m_i2c_rtc_restart()`)
+    다음 tick이 공유 tick의 다음 100ms 배수에 오게 하고, 게이팅 카운터를 공유 tick 인덱스(공유 tick/100)로 맞춘다 →
+    lit 시작이 공유 tick의 cycle 배수(0, 300, 600ms …)에 온다. 재시작한 tick은 옛 그리드 시점이라 측정을 건너뛴다.
+    BLE 점멸 종료 시에도 게이팅 카운터를 0이 아니라 공유 tick 인덱스로 맞춘다. 연결이 끊기면 다음 연결의 첫 CONFIG에서
+    다시 맞춘다. 같은 연결 안의 재싱크는 그리드를 건드리지 않는다.
+  - **[버그 수정] CONFIG마다 게이팅 카운터를 0으로 리셋하던 문제(사용자 결정)**: cycle/active가 그대로면(재싱크) 카운터를
+    유지한다 — 예전에는 재싱크 순간 lit 간격이 300ms보다 짧아졌다. 값이 바뀌면 공유 tick 인덱스로 다시 맞춘다.
+  - **미사용 함수 제거(사용자 결정)**: `m_i2c_rtc_get_timestamp_us()`와 RTC2 ISR의 `s_timestamp_us` 누적, `m_i2c_rtc_stop()`,
+    `m_ble_gatt_notify_seq()`, `m_ble_proto_encode_seq()`(+`BLE_PROTO_SEQ_FRAME_LEN`), `m_ctrl_get_state()`,
+    `m_i2c_ring_buffer_get_max_usage()`. SEQ characteristic(0x1529) GATT 선언과 `g_max_ring_buffer_usage` 변수(디버거
+    확인용)는 남김.
+  - 버전 3곳 동기화: `Application/VERSION` PATCHLEVEL=1, `config_app.h FW_VERSION_PATCH`=1, BLE 이름 `TedNeuro_v1.0.1`.
+  - 손대지 않음: 2초 flush 로직(`m_ble.c`, "마지막 flush 후 2000ms" 기준 — 공유 tick 배수 아님).
+- **빌드 검증 완료**: `west build -b nrf52dk/nrf52832 Application -d Application/build_v101_timesync -p always`, C 컴파일
+  경고·에러 없음(기존 Kconfig `UART_CONSOLE`·MCUboot 디버그 키 경고만), `APP_VERSION 1.0.1+0`, App Flash 75.26%
+  (163,128B, v1.0.0 대비 +456B)/RAM 92.50%(변화 없음). **플래시·BLE·센서·타이밍 실측 미실시** — 새 CONFIG 12바이트를 보내는
+  앱이 아직 없음. 실측 필요: 연동 후 lit 시작 tick이 300의 배수인지, 재싱크 시 lit 간격 유지, 공유 tick 드리프트(사용자가
+  이번 버전 기준으로 측정 예정, v1.0.0의 +107ppm은 이전 타임스탬프 방식 기준이라 쓰지 않음).
+
 ## v1.0.0 (2026-10-08, `dev/change_sampling_logic` → main 병합 — **v1.0 릴리스**)
 
 - **[릴리스] v1.0.0 — 코드 변경은 버전 표기뿐이다(동작 코드는 v0.1.39와 동일).** `Application/VERSION`

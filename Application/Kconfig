@@ -1,0 +1,20 @@
+# TedNeuro 앱 전용 Kconfig (2026-11-09 추가)
+
+menu "TedNeuro application"
+
+config APP_CERT_LED_ONLY
+	int "Certification test: one LED continuously on (-1=off, 0=640nm, 1=680nm, 2=980nm)"
+	range -1 2
+	default -1
+	help
+	  인증 시험 전용 빌드 옵션. -1(기본값)이면 기존 동작 그대로다.
+	  0/1/2이면 부팅 직후부터 해당 LED 1개만 100% duty로 계속 켜 두고,
+	  AS7341 측정, LED 시퀀스(버전 점멸, 순차 점등, BLE 점멸, STANDBY)를 전부 하지 않는다.
+	  BLE advertising과 SMP(OTA)는 그대로 살아 있어서 OTA로 정식 FW로 되돌릴 수 있다.
+	  인덱스는 nirs_wavelength_t 순서(app.overlay zephyr,user pwms)와 같다.
+	  빌드 방법: cert_led_640.conf / cert_led_680.conf / cert_led_980.conf 를
+	  EXTRA_CONF_FILE로 넘긴다.
+
+endmenu
+
+source "Kconfig.zephyr"

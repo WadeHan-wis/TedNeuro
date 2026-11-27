@@ -20,7 +20,7 @@ extern "C" {
  */
 #define FW_VERSION_MAJOR 1
 #define FW_VERSION_MINOR 0
-#define FW_VERSION_PATCH 0
+#define FW_VERSION_PATCH 1
 
 /* nirs_sample_t.fw_version(uint16_t)에 담기 위한 패킹: MAJOR(4bit)|MINOR(4bit)|PATCH(8bit) */
 #define FW_VERSION_PACKED \
@@ -48,7 +48,7 @@ extern "C" {
 #define RTC_LFCLK_HZ                 32768
 #define RTC_TICK_TARGET_100MS_LOW    3276
 #define RTC_TICK_TARGET_100MS_HIGH   3277
-#define RTC_BRESENHAM_FRAME_PERIOD   5   /* HIGH tick이 나오는 주기 (5프레임 중 1회) */
+#define RTC_BRESENHAM_FRAME_PERIOD   	5   /* HIGH tick이 나오는 주기 (5프레임 중 1회) */
 
 #define SAMPLE_RATE_HZ  10
 

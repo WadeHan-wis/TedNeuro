@@ -99,6 +99,21 @@ static uint16_t s_gate_cycle_ticks = 1;
 static uint16_t s_gate_active_ticks = 1;
 static uint32_t s_gate_tick_count;
 
+/* [2026-11-02] 전파 인증 시험 대응 — BLE CONFIG로 active == cycle이 들어오면 LED 연속 점등.
+ * lit 끝 소등과 dark frame을 둘 다 건너뛴다(dark 데이터 없음, 사용자 결정). CONFIG를 받기
+ * 전 기본 게이팅(1/1 tick)은 해당하지 않게 하려고 s_gate_*와 별도 플래그로 둔다. */
+static bool s_led_continuous;
+
+/* 이번 BLE 연결에서 100ms 그리드를 공유 tick에 이미 맞췄는지(v1.0.1). 연결 후 첫 CONFIG
+ * (=연동)에서만 RTC를 재시작하고, 같은 연결 안의 재싱크는 lit 간격을 흔들지 않도록
+ * 그리드를 건드리지 않는다. 연결이 끊기면 false로 돌아간다. */
+static bool s_grid_aligned;
+
+/* 측정 경과 시간 기준점(nirs_sample_t.meas_elapsed_ms) — 연결 후 첫 CONFIG에서 잡고, STANDBY
+ * 진입(측정 중단) 때 해제한다. 연결이 끊겨도 grace 기간 측정은 같은 측정이라 계속 센다. */
+static bool s_meas_started;
+static uint32_t s_meas_start_ms;
+
 /* ms를 RTC tick(100ms, SAMPLE_RATE_HZ 고정) 단위로 반올림 변환, 최소 1 tick 클램프
  * (0이면 아래 % 연산이 미정의 동작이 됨). */
 static uint16_t ms_to_ticks_clamped(uint16_t ms)
@@ -113,22 +128,44 @@ static uint16_t ms_to_ticks_clamped(uint16_t ms)
 	return (uint16_t)ticks;
 }
 
+/* 지금 시각을 공유 tick 기준 100ms 인덱스로 반올림한다 — 게이팅 카운터를 공유 tick에 맞춰
+ * lit 시작이 공유 tick의 cycle 배수(예: 0, 300, 600ms)에 오게 하는 데 쓴다. 그리드가 맞춰진
+ * 뒤에는 tick 깨어남 지연(수 ms)만 있으므로 반올림으로 정확한 인덱스가 나온다. */
+static uint32_t shared_tick_index_now(void)
+{
+	uint32_t tick_ms = 1000U / SAMPLE_RATE_HZ;
+
+	return (m_ctrl_get_shared_tick_ms() + tick_ms / 2U) / tick_ms;
+}
+
+/* 연결 후 첫 CONFIG에서 호출 — 다음 RTC tick이 공유 tick의 다음 100ms 배수에 오도록 그리드를
+ * 재시작하고, 그 tick의 인덱스를 게이팅 카운터로 넣는다. */
+static void align_grid_to_shared_tick(void)
+{
+	uint32_t tick_ms = 1000U / SAMPLE_RATE_HZ;
+	uint32_t now_ms = m_ctrl_get_shared_tick_ms();
+	uint32_t wait_ms = tick_ms - (now_ms % tick_ms);
+
+	m_i2c_rtc_restart((wait_ms * RTC_LFCLK_HZ + 500U) / 1000U);
+	s_gate_tick_count = (now_ms + wait_ms) / tick_ms;
+}
+
 /* RTC tick마다(모드 무관) 호출 — BLE로부터 새 AS7341_CONFIG가 도착했으면 적용한다.
  * Acquisition↔BLE 직접 결합 금지 원칙에 따라 m_ctrl을 경유해서만 받는다
  * (m_ctrl.h/m_ble_proto.h 상단 주석 참고, 2026-09-15).
+ * true = 그리드를 재시작했음 — 이번 tick은 옛 그리드 시점이라 호출부가 측정을 건너뛴다.
  */
-static void apply_pending_ble_config(void)
+static bool apply_pending_ble_config(void)
 {
 	uint8_t config[CTRL_AS7341_CONFIG_LEN];
 
 	if (!m_ctrl_take_as7341_config(config)) {
-		return;
+		return false;
 	}
 
-	/* LED1~4 = offset 2~5, %값. 이 보드는 LED가 3개(640/680/950nm)뿐이라 LED4는
-	 * 무시한다. */
+	/* LED1~3 = offset 1~3, %값 (BLE_PROTOCOL_VERSION 5, m_ble_proto.h 참고). */
 	for (int wl = 0; wl < NIRS_WAVELENGTH_COUNT; wl++) {
-		uint8_t percent = config[2 + wl];
+		uint8_t percent = config[1 + wl];
 
 		if (percent > 100) {
 			percent = 100;
@@ -144,21 +181,46 @@ static void apply_pending_ble_config(void)
 		m_i2c_as7341_set_integration_time(&s_as7341[i], (uint8_t)s_fixed_integration_time);
 	}
 
-	/* cycle/active window(offset 6-9) — 위 s_gate_* 주석 참고. active>cycle 클램프는
-	 * m_ble_proto.c에서 이미 처리됨. */
-	uint16_t cycle_ms = sys_get_le16(&config[6]);
-	uint16_t active_ms = sys_get_le16(&config[8]);
+	/* cycle/active window(offset 4-7) — 위 s_gate_* 주석 참고. active>cycle 클램프는
+	 * m_ble_proto.c에서 이미 처리됨. sync_tick_ms(offset 8-11)는 m_ble_proto.c가 수신
+	 * 즉시 m_ctrl에 반영하므로 여기서는 쓰지 않는다. */
+	uint16_t cycle_ms = sys_get_le16(&config[4]);
+	uint16_t active_ms = sys_get_le16(&config[6]);
+	uint16_t cycle_ticks = ms_to_ticks_clamped(cycle_ms);
+	uint16_t active_ticks = ms_to_ticks_clamped(active_ms);
 
-	s_gate_cycle_ticks = ms_to_ticks_clamped(cycle_ms);
-	s_gate_active_ticks = ms_to_ticks_clamped(active_ms);
-	if (s_gate_active_ticks > s_gate_cycle_ticks) {
-		s_gate_active_ticks = s_gate_cycle_ticks;
+	if (active_ticks > cycle_ticks) {
+		active_ticks = cycle_ticks;
 	}
-	s_gate_tick_count = 0;
 
-	LOG_INF("BLE config 적용: LED duty(permille)=%u/%u/%u integration=%u(x20ms) gate=%u/%u tick",
+	/* [v1.0.1] cycle/active가 그대로면(같은 연결 안의 재싱크) 게이팅 카운터를 건드리지 않는다
+	 * — 예전처럼 매 CONFIG마다 0으로 리셋하면 재싱크 순간 lit 간격이 300ms보다 짧아졌다. */
+	bool gate_changed = (cycle_ticks != s_gate_cycle_ticks) ||
+			    (active_ticks != s_gate_active_ticks);
+
+	s_gate_cycle_ticks = cycle_ticks;
+	s_gate_active_ticks = active_ticks;
+	s_led_continuous = (active_ticks == cycle_ticks);
+
+	bool grid_restarted = false;
+
+	if (!s_grid_aligned) {
+		align_grid_to_shared_tick();
+		s_grid_aligned = true;
+		grid_restarted = true;
+		s_meas_start_ms = k_uptime_get_32();
+		s_meas_started = true;
+	} else if (gate_changed) {
+		s_gate_tick_count = shared_tick_index_now();
+	}
+
+	LOG_INF("BLE config 적용: LED duty(permille)=%u/%u/%u integration=%u(x20ms) gate=%u/%u tick "
+		"grid_restart=%d gate_index=%u led_continuous=%d",
 		s_led_duty_permille[0], s_led_duty_permille[1], s_led_duty_permille[2],
-		s_fixed_integration_time, s_gate_active_ticks, s_gate_cycle_ticks);
+		s_fixed_integration_time, s_gate_active_ticks, s_gate_cycle_ticks, grid_restarted,
+		s_gate_tick_count, s_led_continuous);
+
+	return grid_restarted;
 }
 
 /* main()에서 호출하지 않는다 — m_i2c_task_entry() 진입 직후 태스크 컨텍스트에서
@@ -355,8 +417,9 @@ static void recover_as7341_or_escalate(int sensor_idx, module_err_t err)
  */
 static void acquire_common(nirs_sample_t *sample, bool dark)
 {
-	sample->timestamp_us = m_i2c_rtc_get_timestamp_us();
-	sample->seq_num = s_seq_num++;
+	/* 다크는 항상 lit 직후에만 측정되므로(m_i2c_task_entry() 참고) s_seq_num - 1이 곧
+	 * 짝이 되는 lit의 순번이다 (BLE_PROTOCOL_VERSION 5). */
+	sample->seq_num = dark ? (s_seq_num - 1U) : s_seq_num++;
 	sample->gain = s_fixed_gain;
 	sample->integration_time = s_fixed_integration_time;
 	sample->battery_pct = 0; /* TODO(open-item): Battery 모듈 미구현 */
@@ -417,6 +480,10 @@ static void acquire_common(nirs_sample_t *sample, bool dark)
 		}
 	}
 
+	/* 적분 완료 시점 = 마지막 센서 읽기까지 끝난 지금 (I2C 읽기 시간만큼 늦게 찍힘). */
+	sample->timestamp_ms = m_ctrl_get_shared_tick_ms();
+	sample->meas_elapsed_ms = s_meas_started ? (k_uptime_get_32() - s_meas_start_ms) : 0U;
+
 	if (!dark && sample->status == MODULE_ERR_OK) {
 		module_err_t sanity_err = check_sensor_sanity(sample, hw_saturated);
 
@@ -428,7 +495,7 @@ static void acquire_common(nirs_sample_t *sample, bool dark)
 		}
 	}
 
-	if (!dark) {
+	if (!dark && !s_led_continuous) {
 		m_i2c_led_all_off();
 	}
 }
@@ -516,6 +583,7 @@ static void enter_standby(void)
 	m_i2c_led_all_off();
 	s_led_mode = I2C_LED_MODE_STANDBY;
 	s_standby_blink_tick_count = 0;
+	s_meas_started = false;
 }
 
 static void handle_ble_blink_tick(void)
@@ -533,18 +601,55 @@ static void handle_ble_blink_tick(void)
 	/* 토글 1회=100ms, 점멸(on+off) 1회=2 toggle → N회 점멸=2N toggle */
 	if (s_blink_toggle_count >= (I2C_LED_BLE_CONNECT_BLINK_COUNT * 2)) {
 		s_led_mode = I2C_LED_MODE_ACQUISITION;
-		s_gate_tick_count = 0; /* cycle/active window를 연결 시점부터 정렬해서 시작 */
+		/* [v1.0.1] 다음 tick의 공유 tick 인덱스로 맞춘다 — lit 시작이 공유 tick의 cycle 배수에
+		 * 오게 한다(예전에는 0으로 두어 점멸 종료 시점 기준이었음). */
+		s_gate_tick_count = shared_tick_index_now() + 1U;
 		m_i2c_led_all_off(); /* 측정 시퀀스에서 파장별로 개별 점등하므로 우선 소등 */
 	}
 }
 
 K_SEM_DEFINE(sem_i2c_init_done, 0, 1);
 
+#if CONFIG_APP_CERT_LED_ONLY >= 0
+/* 인증 시험 빌드(2026-11-09, Kconfig APP_CERT_LED_ONLY): 지정 LED 1개만 100% duty로
+ * 계속 켜고 끝까지 유지한다. AS7341/RTC를 아예 시작하지 않으므로 BLE CONFIG, 측정,
+ * STANDBY 전환 등 LED를 건드리는 기존 경로가 하나도 실행되지 않는다.
+ * sem_i2c_init_done은 BLE 태스크가 bt_enable() 전에 기다리므로 반드시 준다(OTA 복귀 경로 유지).
+ * watchdog은 I2C/BLE 양쪽 alive를 보고 feed하므로 alive 보고는 계속한다. */
+static void cert_led_only_run(void)
+{
+	module_err_t err = m_i2c_led_init();
+
+	k_sem_give(&sem_i2c_init_done);
+
+	if (err == MODULE_ERR_OK) {
+		m_i2c_led_all_off();
+		err = m_i2c_led_set_duty((nirs_wavelength_t)CONFIG_APP_CERT_LED_ONLY, 1000);
+	}
+
+	if (err != MODULE_ERR_OK) {
+		LOG_ERR("[CERT] LED %d continuous ON failed (err=%d)", CONFIG_APP_CERT_LED_ONLY, err);
+	} else {
+		LOG_WRN("[CERT] LED %d continuous ON (100%% duty), measurement disabled",
+			CONFIG_APP_CERT_LED_ONLY);
+	}
+
+	while (1) {
+		m_ctrl_notify_alive(CTRL_ALIVE_I2C);
+		k_sleep(K_MSEC(100));
+	}
+}
+#endif
+
 void m_i2c_task_entry(void *p1, void *p2, void *p3)
 {
 	ARG_UNUSED(p1);
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
+
+#if CONFIG_APP_CERT_LED_ONLY >= 0
+	cert_led_only_run();
+#endif
 
 	module_err_t init_err = i2c_init();
 
@@ -576,7 +681,14 @@ void m_i2c_task_entry(void *p1, void *p2, void *p3)
 	while (1) {
 		k_sem_take(&sem_i2c_ready, K_FOREVER);
 
-		apply_pending_ble_config();
+		if (!m_ctrl_is_ble_connected()) {
+			s_grid_aligned = false;
+		}
+
+		if (apply_pending_ble_config()) {
+			m_ctrl_notify_alive(CTRL_ALIVE_I2C);
+			continue;
+		}
 
 #if TEMP_WATCHDOG_FAULT_INJECT_TEST
 		{
@@ -659,7 +771,8 @@ void m_i2c_task_entry(void *p1, void *p2, void *p3)
 				 * 다크 프레임 1개를 추가로 push한다. LED는 위 acquire_one_sample()
 				 * 끝에서 이미 꺼졌으므로 별도 조치 없이 바로 측정 가능. */
 				s_dark_frame_tick_counter++;
-				if (s_dark_frame_tick_counter >= DARK_FRAME_LIT_INTERVAL) {
+				if (!s_led_continuous &&
+				    s_dark_frame_tick_counter >= DARK_FRAME_LIT_INTERVAL) {
 					s_dark_frame_tick_counter = 0;
 
 					nirs_sample_t dark_sample;

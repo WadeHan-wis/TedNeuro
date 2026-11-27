@@ -1,5 +1,7 @@
 # fNIRS BLE Protocol Specification — v4
 
+> **Superseded for firmware v1.0.1 and later by `protocol_version_v5.md`** (12-byte CONFIG with `sync_tick_ms`, `timestamp_ms` shared tick). This document remains the specification of the released firmware v1.0.0.
+
 **Firmware reference version:** v1.0.0 (released 2026-10-08; behaviorally identical to v0.1.39 — the protocol itself is unchanged since v4)
 **Protocol version:** 4 (`BLE_PROTOCOL_VERSION = 4`, readable via the VERSION characteristic below)
 

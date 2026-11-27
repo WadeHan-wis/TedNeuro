@@ -42,11 +42,6 @@ static uint8_t s_bresenham_frame_index;
 /* 마지막으로 설정한 CC 값 (하드웨어 readback API가 없어 소프트웨어로 추적) */
 static uint32_t s_last_cc;
 
-/* 32bit us 누적 타임스탬프. 매 인터럽트마다 정확히 100000us(=100ms) 더한다.
- * (tick 보정은 CC 재설정으로 처리하고, 타임스탬프는 항상 이론값 100ms 단위로 누적한다.)
- */
-static volatile uint32_t s_timestamp_us;
-
 static uint16_t next_cc_delta(void)
 {
 	uint16_t delta;
@@ -71,8 +66,9 @@ static uint16_t next_cc_delta(void)
 	return delta;
 }
 
-/* ISR context. 허용 항목만 수행: timestamp capture + semaphore give (codingstandard.md §3).
- * BLE notify/로그/flash/I2C/malloc 절대 금지.
+/* ISR context. 허용 항목만 수행: 다음 CC 설정 + semaphore give (codingstandard.md §3).
+ * BLE notify/로그/flash/I2C/malloc 절대 금지. 샘플 타임스탬프는 v1.0.1부터 I2C Task가
+ * 공유 tick(m_ctrl_get_shared_tick_ms())으로 직접 찍는다.
  */
 static void rtc_handler(nrf_rtc_event_t event_type, void *p_context)
 {
@@ -82,14 +78,11 @@ static void rtc_handler(nrf_rtc_event_t event_type, void *p_context)
 		return;
 	}
 
-	/* 1) timestamp capture (다음 프레임 목표값을 이론적으로 누적) */
-	s_timestamp_us += (1000000UL / SAMPLE_RATE_HZ);
-
-	/* 2) 다음 CC 값 재설정 (Bresenham 보정, tick 단위) */
+	/* 1) 다음 CC 값 재설정 (Bresenham 보정, tick 단위) */
 	s_last_cc = (s_last_cc + next_cc_delta()) & 0xFFFFFFUL; /* RTC counter는 24-bit */
 	nrfx_rtc_cc_set(&s_rtc, 0, s_last_cc, true);
 
-	/* 3) semaphore give만 — I2C Task를 깨운다. 그 이상은 절대 하지 않는다. */
+	/* 2) semaphore give만 — I2C Task를 깨운다. 그 이상은 절대 하지 않는다. */
 	k_sem_give(&sem_i2c_ready);
 }
 
@@ -113,7 +106,6 @@ module_err_t m_i2c_rtc_init(void)
 	config.prescaler = 0; /* LFCLK 32.768kHz 그대로 사용 */
 
 	s_bresenham_frame_index = 0;
-	s_timestamp_us = 0;
 	s_last_cc = RTC_TICK_TARGET_100MS_HIGH;
 
 	IRQ_CONNECT(I2C_RTC2_IRQN, I2C_RTC2_IRQ_PRIORITY, rtc2_isr_wrapper, NULL, 0);
@@ -136,13 +128,31 @@ module_err_t m_i2c_rtc_start(void)
 	return MODULE_ERR_OK;
 }
 
-module_err_t m_i2c_rtc_stop(void)
+/* 앱 연동 직후 100ms 그리드를 공유 tick에 맞추기 위한 재시작(v1.0.1). 카운터를 0부터
+ * 다시 세고 Bresenham 주기도 처음부터 시작한다. 재시작 순간 ISR이 끼어들면 s_last_cc/
+ * s_bresenham_frame_index가 섞이므로 RTC2 IRQ를 막고 처리한다. 재시작 전에 쌓인 sem
+ * 신호는 옛 그리드 기준이라 비운다.
+ */
+module_err_t m_i2c_rtc_restart(uint32_t first_delay_ticks)
 {
-	nrfx_rtc_disable(&s_rtc);
-	return MODULE_ERR_OK;
-}
+	if (first_delay_ticks < RTC_RESTART_MIN_DELAY_TICKS) {
+		first_delay_ticks = RTC_RESTART_MIN_DELAY_TICKS;
+	}
 
-uint32_t m_i2c_rtc_get_timestamp_us(void)
-{
-	return s_timestamp_us;
+	irq_disable(I2C_RTC2_IRQN);
+
+	nrfx_rtc_disable(&s_rtc);
+	(void)nrfx_rtc_cc_disable(&s_rtc, 0);
+	nrfx_rtc_counter_clear(&s_rtc);
+
+	s_bresenham_frame_index = 0;
+	s_last_cc = first_delay_ticks & 0xFFFFFFUL;
+	nrfx_rtc_cc_set(&s_rtc, 0, s_last_cc, true);
+
+	k_sem_reset(&sem_i2c_ready);
+	nrfx_rtc_enable(&s_rtc);
+
+	irq_enable(I2C_RTC2_IRQN);
+
+	return MODULE_ERR_OK;
 }

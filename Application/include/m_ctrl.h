@@ -44,8 +44,6 @@ void m_ctrl_report_error(module_err_t err);
 /* CTRL 상태머신을 경유하는 유일한 리셋 요청 경로. */
 void m_ctrl_request_reset(ctrl_reset_reason_t reason);
 
-ctrl_state_t m_ctrl_get_state(void);
-
 /* Safety 인증 대응(2026-09-17): 단일고장(센서/통신/전원) 시 정의된 안전상태로 전이하기
  * 위한 질의 함수. CTRL_STATE_DEGRADED/FAULT일 때 true — m_i2c는 이 값이 true인 동안
  * LED를 끄고 측정을 중단한다(발열/오해 소지 있는 데이터 생성 방지). 설계상 래치이며
@@ -67,18 +65,26 @@ void m_ctrl_notify_ble_disconnected(void);
 bool m_ctrl_is_ble_connected(void);
 
 /* AS7341_CONFIG(0x1525) write 중계 (m_ble → m_ctrl → m_i2c), 위와 동일한 이유로
- * CTRL을 거친다. 바이트 포맷 자체는 이 모듈이 해석하지 않는다(불투명 10바이트) —
+ * CTRL을 거친다. 바이트 포맷 자체는 이 모듈이 해석하지 않는다(불투명 12바이트) —
  * 인코드/디코드는 m_ble_proto(수신 시)와 m_i2c(적용 시) 양쪽이 테스트 APK 프로토콜
  * 스펙을 각자 알고 처리한다 (2026-09-15, 사용자 제공 APK 리버싱 결과 반영).
  * m_ctrl_notify_as7341_config()는 여러 태스크에서 호출될 수 있어 mutex로 보호한다.
  */
-#define CTRL_AS7341_CONFIG_LEN 10
+#define CTRL_AS7341_CONFIG_LEN 12
 
 void m_ctrl_notify_as7341_config(const uint8_t config[CTRL_AS7341_CONFIG_LEN]);
 
 /* out에 최신 설정을 복사하고 true 반환 — 새 설정이 이전에 소비된 뒤 다시 갱신되지
  * 않았으면 false (m_i2c가 매 tick 이걸 확인해서 "새 설정이 있을 때만" 적용한다). */
 bool m_ctrl_take_as7341_config(uint8_t out[CTRL_AS7341_CONFIG_LEN]);
+
+/* 앱–디바이스 공유 tick(ms, BLE_PROTOCOL_VERSION 5). CONFIG write 콜백(BT RX 스레드)이
+ * sync_tick_ms를 넘기면 그 순간의 k_uptime을 기준점으로 잡고, 이후 tick은
+ * sync_tick_ms + 경과 ms로 계산한다 — m_i2c가 프레임 timestamp_ms로 쓴다. CONFIG를
+ * 받기 전에는 부팅 후 경과 ms를 그대로 돌려준다. 둘 다 블로킹 없음(spinlock), ISR에서는
+ * 호출하지 않는다. */
+void m_ctrl_set_shared_tick(uint32_t sync_tick_ms);
+uint32_t m_ctrl_get_shared_tick_ms(void);
 
 /* Watchdog 생존 신호 (Rev3, R3-1, 2026-09-16). m_i2c/m_ble Task가 각자 메인 루프
  * 반복마다 1회 호출해서 "이번 루프까지 정상 진행했다"를 알린다. m_ctrl은 등록된

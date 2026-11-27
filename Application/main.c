@@ -38,8 +38,12 @@ int main(void)
 	LOG_INF("==============================");
 
 	/* [하드웨어 진단용, 2026-09-22] 전원/부팅 확인용 강제 점등 — 위 주석 참고.
-	 * m_i2c 태스크가 정상 기동하면 이후 LED 상태는 그쪽 시퀀스로 넘어간다. */
-	if (m_i2c_led_init() == MODULE_ERR_OK) {
+	 * m_i2c 태스크가 정상 기동하면 이후 LED 상태는 그쪽 시퀀스로 넘어간다.
+	 * [인증 시험 빌드, 2026-11-09] CONFIG_APP_CERT_LED_ONLY >= 0이면 지정한 LED 외에는
+	 * 켜지면 안 되므로 이 강제 점등을 건너뛴다(m_i2c.c cert_led_only_run() 참고). */
+	if (CONFIG_APP_CERT_LED_ONLY >= 0) {
+		LOG_INF("  [CERT] LED-only build (wavelength index %d)", CONFIG_APP_CERT_LED_ONLY);
+	} else if (m_i2c_led_init() == MODULE_ERR_OK) {
 		m_i2c_led_set_duty(NIRS_WAVELENGTH_640NM, I2C_LED_INDICATOR_DUTY_PERMILLE);
 		m_i2c_led_set_duty(NIRS_WAVELENGTH_680NM, I2C_LED_INDICATOR_DUTY_PERMILLE);
 		LOG_INF("  [DIAG] LED1(640nm)/LED2(680nm) forced ON from main() — "

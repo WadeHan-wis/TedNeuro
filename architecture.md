@@ -165,7 +165,7 @@ LFCLK → RTC(100ms event) → ISR(timestamp+semaphore만)
 
 | 필드 | 비고 |
 |---|---|
-| timestamp | S2 관례: 32bit us 단위 |
+| timestamp | 32bit ms, 앱–디바이스 공유 tick(적분 완료 시점) — v1.0.1(프로토콜 v5)부터. v1.0.0까지는 S2 관례 32bit us(RTC 100ms 이론값) |
 | monotonic sequence number | 누락 검출용 |
 | 640/680/950nm raw intensity | 3파장 개별 |
 | sensor gain, integration time | 변경 시점 추적용 |
@@ -878,6 +878,11 @@ Rev0~3(+OTA)는 **17근무일**(2026-09-14~10-12, 공휴일 제외)로 일정이
        2→3 — DATA0/DATA1이 고정 16바이트에서 `[count][record×N]` 가변 길이 배칭
        프레임으로 다시 바뀌었다(§2.4/§2.5, m_ble_proto.h v3 스펙). 앱이 또 한 번
        파서를 업데이트해야 한다.
+       **2026-10-28(CHANGELOG v1.0.1)**: `BLE_PROTOCOL_VERSION` 4→5 — 앱–디바이스 time
+       sync. CONFIG 10→12바이트(location interval·LED4 삭제, `sync_tick_ms` u32 추가),
+       레코드 timestamp를 공유 tick ms(`timestamp_ms`)로 변경, 다크 프레임 seq를 직전 lit과
+       공유. 연결 후 첫 CONFIG에서 RTC 100ms 그리드를 공유 tick에 맞춰 재시작. 구 10바이트
+       CONFIG는 거부되므로 앱·FW 동시 변경 필요(`protocol_version_v5.md`).
    - **형상관리 및 식별**
      - 펌웨어 버전 식별 기능 — **정정(2026-09-17)**: 이전에 "구현 완료(매 샘플에 포함되어
        앱에 전달됨)"로 잘못 기록했다. 실제로는 `fw_version`이 `nirs_sample_t`에만
@@ -1038,6 +1043,46 @@ Rev0~3(+OTA)는 **17근무일**(2026-09-14~10-12, 공휴일 제외)로 일정이
       CHANGELOG/버전(`VERSION`·`config_app.h` PATCH 동기화)/빌드 검증 필요.
     - 센서 내부 클럭 오차로 0.1ms 수준 차이가 실제로 의미 있는지는 미확인.
     - 상태: **보류** — 코드/`TODO(open-item)` 주석은 아직 추가하지 않음.
+
+12. **TODO(open-item, 2026-11-02): cycle/active 비율·적분시간 조합에 따른 게이팅 타이밍 오류
+    가능성 — 기록만, 패치 보류(사용자 결정)**
+    — 기준 코드 v1.0.1-1(`m_i2c.c` ACQUISITION 분기). 현재 레퍼런스 설정(적분 99.8ms, cycle/active
+    300/100ms)에서는 문제없음. 아래는 코드 분석 + 루프 로직 시뮬레이션 결과이며 **실기 미검증**
+    (오버헤드 O=10ms 가정, D = lit 1회 소요 = 적분시간 + 트리거·AVALID 폴링·I2C 읽기).
+    - **원인 구조**: dark 보정 경로가 "dark 다음 lit은 cycle 뒤 1개", "보정 후 세마포어에 남은 tick이
+      정확히 C+1번째"라는 전제로 `s_gate_tick_count += cycle_ticks`를 한다. 이 전제는 active=1 tick,
+      100ms ≤ D < 200ms, 2D ≤ cycle일 때만 성립한다.
+    - **E1. 적분시간이 짧음(D < 약 100ms, 예: FW 기본 19.7ms, 59.8ms)**: dark 이벤트마다 게이팅
+      카운터가 1 tick 앞서감 → dark 뒤 lit 간격이 100ms 짧아짐(300/100 → 300, 300, 200 반복),
+      lit 시작이 공유 tick 그리드에서 −100ms씩 **누적**으로 벗어남.
+    - **E2. 2D > cycle(예: 200/100, 적분 99.8ms)**: dark 뒤 lit이 2D − cycle만큼 늦어짐(19.6ms),
+      다음 lit에서 그리드 복귀(간격 200/219.6/180.4). 누적 없음.
+    - **E3. 3D가 (cycle + 200ms) 이상(예: 300/100, 적분 159.8ms)**: dark 뒤 lit이 늦어지고 카운터가
+      1 tick 뒤처짐 → 그리드가 +100ms씩 **누적**으로 밀림(간격 300/339.7/360.3).
+    - **E4. D ≥ 약 200ms(적분 약 190ms 이상)**: dark와 무관하게 lit 1회가 2 tick을 넘겨 binary
+      세마포어에서 tick 1개 유실 → 실제 lit 주기 = cycle + 100ms(300/100 → 400ms).
+    - **E5. active ≥ 2 tick(예: 500/200, 1000/200)**: dark가 들어간 window에서 lit 1개 누락, 두 번째
+      lit은 100ms 뒤가 아니라 앞 lit이 끝나자마자 시작(간격 110/390/500).
+    - **E6. AVALID 폴링 타임아웃**: `AS7341_MEASURE_TIMEOUT_MS`(200회 × (1ms sleep + I2C 읽기),
+      약 200ms+) — 적분시간이 약 200ms를 넘으면(11 unit 이상) `MODULE_ERR_I2C_TIMEOUT` →
+      재초기화 → 연속 실패 시 재부팅/DEGRADED 에스컬레이션 가능. 데이터시트 최대 약 46.6s와
+      별개로 현재 FW 실질 적분시간 상한은 약 200ms.
+    - **E7. watchdog**: dark 보정 경로는 루프 1회가 max(cycle, 2D) + D 동안 alive 미보고 →
+      `WATCHDOG_ALIVE_STALE_MS`(1000) + `WATCHDOG_TIMEOUT_MS`(4000) 기준 cycle 약 4.4s 이상이면
+      dark 이벤트 때 watchdog 리셋 가능. cycle 상한 입력 검증 없음(`m_ble_proto.c`는 active>cycle
+      클램프만).
+    - **공통 영향**: 데이터 유실·에러 보고는 없음(seq 연속, `timestamp_ms`는 실제 읽기 완료 시각).
+      lit 간격 불균일 + 공유 tick 그리드("lit 시작 = cycle 배수") 정렬 깨짐. 같은 연결 안의 재싱크는
+      cycle/active가 같으면 카운터를 다시 맞추지 않아(v1.0.1) cycle/active 변경 또는 재연결 전까지 유지.
+      E6·E7은 측정 중단/재부팅으로 이어질 수 있음.
+    - **해당 없음**: active == cycle(v1.0.1-1 연속 점등 모드)은 dark 경로를 타지 않아 E1~E3·E5·E7
+      해당 없음(E4·E6은 적분시간에 따라 해당).
+    - **수정 후보(미적용)**: ① dark 보정 후 `s_gate_tick_count += cycle_ticks` 대신
+      `shared_tick_index_now()`로 실제 시각 기준 재계산(E1·E3 해소, 변경 작음) ② dark를 lit 직후가
+      아니라 비활성 tick에서 측정(E5까지 해소, 구조 변경 큼) ③ 적분시간 상한(E6)·cycle 상한(E7)
+      입력 검증.
+    - 상태: **보류** — 사용자 결정(2026-11-02)으로 패치하지 않고 기록만. 코드 `TODO(open-item)` 주석
+      미추가. 시뮬레이션 스크립트는 세션 임시 폴더라 보존 안 됨.
 
 ### 다음 보드 리비전 반영 예정 (하드웨어 개선 항목, 확정됨 — 일정만 대기)
 - **LED3 파장 부품 교체**: 스펙(§0/§5/§9)은 950nm이나, PoC v1 보드(`SCH_fNIRS_Sleep_Project.pdf`) 실장 부품은

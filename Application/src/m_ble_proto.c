@@ -8,11 +8,12 @@
 
 LOG_MODULE_REGISTER(m_ble_proto, LOG_LEVEL_INF);
 
-/* 프로토콜 문서 기본값(사용자 제공): 01 01 14 14 14 14 e8 03 c8 00
- * = integration=1(20ms), location=1s, LED1~4=20%, cycle=1000ms, active=200ms.
+/* 프로토콜 문서 기본값(사용자 제공, v4 10바이트에서 location/LED4를 뺀 값):
+ * 01 14 14 14 e8 03 c8 00 00 00 00 00
+ * = integration=1(20ms), LED1~3=20%, cycle=1000ms, active=200ms, sync_tick_ms=0(받은 값 없음).
  */
 static uint8_t s_config[BLE_PROTO_CONFIG_LEN] = {
-	0x01, 0x01, 0x14, 0x14, 0x14, 0x14, 0xE8, 0x03, 0xC8, 0x00,
+	0x01, 0x14, 0x14, 0x14, 0xE8, 0x03, 0xC8, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
 void m_ble_proto_init(void)
@@ -48,19 +49,25 @@ ssize_t m_ble_proto_on_config_write(struct bt_conn *conn, const struct bt_gatt_a
 
 	memcpy(s_config, buf, BLE_PROTO_CONFIG_LEN);
 
+	/* 수신 직후 바로 기준점을 잡는다 — 이 시점과 앱이 보낸 시점의 차이(BLE 지연)가 곧
+	 * 싱크 오차라, 로그 출력 등 다른 처리보다 먼저 한다. */
+	uint32_t sync_tick_ms = sys_get_le32(&s_config[8]);
+
+	m_ctrl_set_shared_tick(sync_tick_ms);
+
 	/* active window > cycle period이면 cycle로 클램프 (프로토콜 스펙 명시 제약). */
-	uint16_t cycle_ms = sys_get_le16(&s_config[6]);
-	uint16_t active_ms = sys_get_le16(&s_config[8]);
+	uint16_t cycle_ms = sys_get_le16(&s_config[4]);
+	uint16_t active_ms = sys_get_le16(&s_config[6]);
 
 	if (active_ms > cycle_ms) {
 		active_ms = cycle_ms;
-		sys_put_le16(active_ms, &s_config[8]);
+		sys_put_le16(active_ms, &s_config[6]);
 	}
 
-	LOG_INF("AS7341_CONFIG write: integ=%u(x20ms) loc=%us LED1-4=%u/%u/%u/%u%% "
-		"cycle=%ums active=%ums",
-		s_config[0], s_config[1], s_config[2], s_config[3], s_config[4], s_config[5],
-		cycle_ms, active_ms);
+	LOG_INF("AS7341_CONFIG write: integ=%u(x20ms) LED1-3=%u/%u/%u%% cycle=%ums active=%ums "
+		"sync_tick=%ums",
+		s_config[0], s_config[1], s_config[2], s_config[3], cycle_ms, active_ms,
+		sync_tick_ms);
 
 	m_ctrl_notify_as7341_config(s_config);
 
@@ -82,6 +89,7 @@ uint16_t m_ble_proto_encode_batch(nir_sensor_id_t sensor_id, const nirs_sample_t
 	}
 
 	out_buf[0] = (uint8_t)count;
+	sys_put_le32(samples[0].meas_elapsed_ms, &out_buf[1]);
 
 	uint16_t offset = BLE_PROTO_BATCH_HEADER_LEN;
 
@@ -99,7 +107,7 @@ uint16_t m_ble_proto_encode_batch(nir_sensor_id_t sensor_id, const nirs_sample_t
 			wire_seq |= BLE_PROTO_SEQ_DARK_FLAG_BIT;
 		}
 
-		sys_put_le32(sample->timestamp_us, &out_buf[offset]);
+		sys_put_le32(sample->timestamp_ms, &out_buf[offset]);
 		sys_put_le32(wire_seq, &out_buf[offset + 4]);
 
 		/* Red630/Red680/NIR, 전부 u16 LE. raw_out 매핑은 m_i2c_as7341.c에서
@@ -112,15 +120,4 @@ uint16_t m_ble_proto_encode_batch(nir_sensor_id_t sensor_id, const nirs_sample_t
 	}
 
 	return offset;
-}
-
-uint16_t m_ble_proto_encode_seq(uint32_t seq_num, uint8_t out_buf[BLE_PROTO_SEQ_FRAME_LEN])
-{
-	if (out_buf == NULL) {
-		return 0;
-	}
-
-	sys_put_le32(seq_num, &out_buf[0]);
-
-	return BLE_PROTO_SEQ_FRAME_LEN;
 }

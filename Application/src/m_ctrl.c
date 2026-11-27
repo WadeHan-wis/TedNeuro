@@ -34,6 +34,13 @@ K_MUTEX_DEFINE(mtx_as7341_config);
 static uint8_t s_as7341_config[CTRL_AS7341_CONFIG_LEN];
 static bool s_as7341_config_pending;
 
+/* 공유 tick 기준점 — BT RX 스레드가 쓰고 I2C Task가 읽는다. 두 값이 항상 짝으로
+ * 바뀌어야 해서(한쪽만 갱신된 값을 읽으면 tick이 튐) spinlock으로 묶는다.
+ * u32 뺄셈이라 k_uptime_get_32() wrap(약 49.7일)에도 경과 ms가 맞다. */
+static struct k_spinlock s_shared_tick_lock;
+static uint32_t s_shared_tick_sync_ms;
+static uint32_t s_shared_tick_base_ms;
+
 void m_ctrl_report_error(module_err_t err)
 {
 	ctrl_msg_t msg = { .err = err };
@@ -49,11 +56,6 @@ void m_ctrl_request_reset(ctrl_reset_reason_t reason)
 
 	/* CTRL 상태머신을 경유하는 유일한 리셋 호출 지점 (architecture.md §3) */
 	sys_reboot(SYS_REBOOT_WARM);
-}
-
-ctrl_state_t m_ctrl_get_state(void)
-{
-	return g_ctrl_status;
 }
 
 bool m_ctrl_is_safe_state(void)
@@ -97,6 +99,26 @@ bool m_ctrl_take_as7341_config(uint8_t out[CTRL_AS7341_CONFIG_LEN])
 	k_mutex_unlock(&mtx_as7341_config);
 
 	return had_pending;
+}
+
+void m_ctrl_set_shared_tick(uint32_t sync_tick_ms)
+{
+	k_spinlock_key_t key = k_spin_lock(&s_shared_tick_lock);
+
+	s_shared_tick_base_ms = k_uptime_get_32();
+	s_shared_tick_sync_ms = sync_tick_ms;
+
+	k_spin_unlock(&s_shared_tick_lock, key);
+}
+
+uint32_t m_ctrl_get_shared_tick_ms(void)
+{
+	k_spinlock_key_t key = k_spin_lock(&s_shared_tick_lock);
+	uint32_t tick_ms = s_shared_tick_sync_ms + (k_uptime_get_32() - s_shared_tick_base_ms);
+
+	k_spin_unlock(&s_shared_tick_lock, key);
+
+	return tick_ms;
 }
 
 /* Watchdog (Rev3, R3-1) — config_app.h WATCHDOG_* 매크로 상단 주석 참고.

@@ -88,9 +88,7 @@ void m_ble_gatt_init(void);
 int m_ble_gatt_notify_data0(struct bt_conn *conn, const uint8_t *data, uint16_t len);
 int m_ble_gatt_notify_data1(struct bt_conn *conn, const uint8_t *data, uint16_t len);
 
-/* SEQ(gap 식별용 seq_num) notify — [전력 최적화, 2026-09-21] v3부터 m_ble.c가 더 이상
- * 호출하지 않는다(위 BT_UUID_AS7341_SEQ_VAL 주석 참고). 함수 자체는 하위 호환/향후
- * 재사용 가능성을 위해 남겨둔다. */
-int m_ble_gatt_notify_seq(struct bt_conn *conn, const uint8_t *data, uint16_t len);
+/* SEQ notify 함수는 v1.0.1에서 제거했다(v3부터 호출부 없음). GATT 선언은 하위 호환을 위해
+ * 남겨두며, 구독해도 아무 것도 오지 않는다. */
 
 #endif /* M_BLE_GATT_H_ */

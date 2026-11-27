@@ -143,7 +143,10 @@ static void mtu_exchange_cb(struct bt_conn *conn, uint8_t err, struct bt_gatt_ex
 
 	uint16_t att_mtu = bt_gatt_get_mtu(s_conn);
 	uint16_t att_payload = (att_mtu > 3) ? (att_mtu - 3) : 0;
-	uint16_t capacity = att_payload / BLE_PROTO_BATCH_RECORD_LEN;
+	/* 헤더(v6 5바이트)를 빼고 계산 — 빼지 않으면 작은 MTU에서 프레임이 ATT payload를 넘는다. */
+	uint16_t capacity = (att_payload > BLE_PROTO_BATCH_HEADER_LEN)
+				    ? ((att_payload - BLE_PROTO_BATCH_HEADER_LEN) / BLE_PROTO_BATCH_RECORD_LEN)
+				    : 0;
 
 	if (capacity < 1) {
 		capacity = 1;

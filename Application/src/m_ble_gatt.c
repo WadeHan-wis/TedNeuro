@@ -140,12 +140,3 @@ int m_ble_gatt_notify_data1(struct bt_conn *conn, const uint8_t *data, uint16_t 
 
 	return bt_gatt_notify(conn, &as7341_svc.attrs[ATTR_IDX_DATA1_VALUE], data, len);
 }
-
-int m_ble_gatt_notify_seq(struct bt_conn *conn, const uint8_t *data, uint16_t len)
-{
-	if (conn == NULL) {
-		return -ENOTCONN;
-	}
-
-	return bt_gatt_notify(conn, &as7341_svc.attrs[ATTR_IDX_SEQ_VALUE], data, len);
-}
