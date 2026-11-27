@@ -89,7 +89,6 @@ uint16_t m_ble_proto_encode_batch(nir_sensor_id_t sensor_id, const nirs_sample_t
 	}
 
 	out_buf[0] = (uint8_t)count;
-	sys_put_le32(samples[0].meas_elapsed_ms, &out_buf[1]);
 
 	uint16_t offset = BLE_PROTO_BATCH_HEADER_LEN;
 

@@ -157,28 +157,23 @@ module_err_t m_i2c_as7341_set_gain(m_i2c_as7341_dev_t *dev, uint16_t gain)
 	return (err == 0) ? MODULE_ERR_OK : MODULE_ERR_I2C_TIMEOUT;
 }
 
-module_err_t m_i2c_as7341_set_integration_time(m_i2c_as7341_dev_t *dev,
-						 uint8_t integration_20ms_units)
+module_err_t m_i2c_as7341_set_integration_time(m_i2c_as7341_dev_t *dev, uint16_t integration_ms)
 {
 	/* integration time = (ATIME+1) * (ASTEP+1) * 2.78us.
 	 * _ref_fnirs_example(src/as7341.c as7341_set_integration_20ms_device())와 동일하게
-	 * ATIME=AS7341_ATIME_FIXED(99)로 고정하고 ASTEP만 목표 적분시간(20ms 단위, BLE
-	 * AS7341_CONFIG 필드와 동일 단위)에 맞춰 계산한다 — 이전에는 반대로 ASTEP를
-	 * 고정하고 ATIME을 가변으로 뒀었는데(등가이나 레퍼런스와 파라미터화 방향이 달랐음),
-	 * "레퍼런스와 동일 세팅" 목표로 2026-09-21 정정. 단위 0은 레퍼런스처럼 최소 1로
-	 * 클램프한다.
+	 * ATIME=AS7341_ATIME_FIXED(99)로 고정하고 ASTEP만 목표 적분시간에 맞춰 계산한다 —
+	 * ATIME 99면 ASTEP 1당 0.278ms. [v1.0.5] 인자를 20ms 단위에서 ms로 바꿨다(예: 50ms →
+	 * ASTEP+1=179 → 49.76ms). 0은 ASTEP+1=1로 클램프한다(ATIME·ASTEP 둘 다 0은 금지, DS p33).
 	 */
-	if (integration_20ms_units == 0) {
-		integration_20ms_units = 1;
-	}
-
-	uint32_t astep_plus_one = ((uint32_t)integration_20ms_units * 20000U) / 278U;
+	uint32_t astep_plus_one = ((uint32_t)integration_ms * 1000U) / 278U;
 
 	if (astep_plus_one == 0) {
 		astep_plus_one = 1;
 	}
 
 	uint32_t astep = astep_plus_one - 1;
+
+	dev->integration_ms = integration_ms;
 
 	if (astep > 0xFFFF) {
 		astep = 0xFFFF;
@@ -256,8 +251,13 @@ module_err_t m_i2c_as7341_read_raw(m_i2c_as7341_dev_t *dev, uint16_t raw_out[NIR
 	 * 참고). */
 	int err;
 	bool valid = false;
+	uint32_t timeout_ms = (uint32_t)dev->integration_ms + AS7341_MEASURE_TIMEOUT_MARGIN_MS;
 
-	for (int i = 0; i < AS7341_MEASURE_TIMEOUT_MS; i++) {
+	if (timeout_ms < AS7341_MEASURE_TIMEOUT_MS) {
+		timeout_ms = AS7341_MEASURE_TIMEOUT_MS;
+	}
+
+	for (uint32_t i = 0; i < timeout_ms; i++) {
 		uint8_t status2 = 0;
 
 		err = as7341_reg_read(dev, AS7341_REG_STATUS2, &status2);

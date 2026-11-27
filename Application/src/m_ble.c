@@ -143,7 +143,7 @@ static void mtu_exchange_cb(struct bt_conn *conn, uint8_t err, struct bt_gatt_ex
 
 	uint16_t att_mtu = bt_gatt_get_mtu(s_conn);
 	uint16_t att_payload = (att_mtu > 3) ? (att_mtu - 3) : 0;
-	/* 헤더(v6 5바이트)를 빼고 계산 — 빼지 않으면 작은 MTU에서 프레임이 ATT payload를 넘는다. */
+	/* 헤더(1바이트)를 빼고 계산 — 빼지 않으면 작은 MTU에서 프레임이 ATT payload를 넘는다. */
 	uint16_t capacity = (att_payload > BLE_PROTO_BATCH_HEADER_LEN)
 				    ? ((att_payload - BLE_PROTO_BATCH_HEADER_LEN) / BLE_PROTO_BATCH_RECORD_LEN)
 				    : 0;
@@ -210,7 +210,7 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
 		LOG_WRN("bt_conn_le_param_update 요청 실패(err=%d)", param_err);
 	}
 
-	/* m_i2c는 이 신호를 polling해서 "디바이스 On 순차점등 -> BLE 10회 점멸 -> 측정"
+	/* m_i2c는 이 신호를 polling해서 "디바이스 On 연동 대기 점멸 -> 측정"
 	 * 전환 시점을 판단한다 (m_ctrl.h 참고, Acquisition/BLE 직접 결합 금지).
 	 */
 	m_ctrl_notify_ble_connected();
@@ -392,7 +392,7 @@ void m_ble_task_entry(void *p1, void *p2, void *p3)
 		 * 동안에는 pop하지 않는다 — ring buffer는 이미 overflow 시 가장 오래된
 		 * 샘플을 덮어쓰므로(m_i2c_ring_buffer.c), pop을 멈추기만 해도 "짧은 끊김
 		 * 동안 로컬 버퍼링 지속"이 자연히 동작한다. m_i2c.c는 끊긴 동안에도 계속
-		 * acquire+push한다(reset_to_device_on() 즉시 호출 안 함, m_i2c.c 참고).
+		 * acquire+push한다(grace 기간 뒤 STANDBY, m_i2c.c 참고).
 		 */
 		uint32_t available = m_ctrl_is_ble_connected() ? m_i2c_ring_buffer_count() : 0;
 		int64_t now = k_uptime_get();

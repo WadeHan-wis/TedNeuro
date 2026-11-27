@@ -20,7 +20,7 @@ extern "C" {
  */
 #define FW_VERSION_MAJOR 1
 #define FW_VERSION_MINOR 0
-#define FW_VERSION_PATCH 2
+#define FW_VERSION_PATCH 6
 
 /* nirs_sample_t.fw_version(uint16_t)에 담기 위한 패킹: MAJOR(4bit)|MINOR(4bit)|PATCH(8bit) */
 #define FW_VERSION_PACKED \
@@ -84,17 +84,19 @@ typedef enum {
  * 있지 않다. 즉 "디바이스 On"은 곧 "부팅됨"이고, "디바이스 Off"는 전원이 물리적으로
  * 끊긴 것이라 소프트웨어로 표현할 상태가 아니다 (LED도 전원과 함께 자동 소등).
  *
- * 시나리오: 부팅(디바이스 On) → LED 3개를 1개씩 1초 간격 순차 점등(3개 LED가 밀착
- * 실장돼 있고 하나는 적외선이라 육안 개별 확인용, 2026-09-14 실기 테스트 요청) →
- * BLE 연동 성공 시 10회 점멸 → 측정 시퀀스(파장별 PWM 스트로빙,
+ * 시나리오: 부팅(디바이스 On, BLE 연동 대기) → 640nm LED만 20%로 1초 주기 점멸 →
+ * BLE 연동 성공 시 바로 측정 시퀀스(파장별 PWM 스트로빙,
  * m_i2c_task_entry의 acquire_one_sample) 시작.
  */
 #define I2C_LED_INDICATOR_DUTY_PERMILLE 200 /* 20% duty — 개발 단계 눈부심 방지 (2026-09-15 변경, 기존 50) */
 
-/* 디바이스 On 상태에서 LED 1개당 점등 유지 시간. RTC 100ms tick을 그대로 세므로
- * SAMPLE_RATE_HZ(10)개 tick = 1초.
+/* BLE 연동 대기(디바이스 On, BLE 미연결) 표시 — 640nm LED 1개만 20% duty로 0.5 s ON /
+ * 0.5 s OFF(1 s 주기) 점멸한다(2026-11-27 사용자 결정, 기존 LED 3개 1초씩 순차 점등 대체).
+ * RTC 100ms tick을 그대로 센다.
  */
-#define I2C_LED_DEVICE_ON_STEP_TICKS SAMPLE_RATE_HZ
+#define I2C_LED_PAIRING_DUTY_PERMILLE 200
+#define I2C_LED_PAIRING_PERIOD_TICKS SAMPLE_RATE_HZ
+#define I2C_LED_PAIRING_ON_TICKS (SAMPLE_RATE_HZ / 2)
 
 /* TEMP(하드웨어 진단용, 2026-09-14): D3/D4 미점등 원인 파악을 위해 1이면 순차 점등 대신
  * 3개 LED를 100% duty로 계속 켜둔다(타이밍 걱정 없이 멀티미터로 측정 가능).
@@ -102,11 +104,6 @@ typedef enum {
  * [정리, 2026-09-28] 진단 완료 후 오래 방치돼있던 훅이라 플래그/사용처를 제거했다
  * (memory_ram_optimization_plan.md 항목3).
  */
-
-/* BLE 연동 성공 점멸 횟수. 점멸 토글은 RTC 100ms tick을 그대로 사용한다
- * (토글 1회=100ms, 점멸 1회=on+off=2 tick=200ms → 10회 점멸 = 2초).
- */
-#define I2C_LED_BLE_CONNECT_BLINK_COUNT 10
 
 /* 부팅 버전 점멸 표시 (2026-09-17, architecture.md §11 항목6-[6] OTA 검증 과정에서
  * 도입 — TEMP_OTA_TEST_MARKER를 대체하는 정식 기능). SWD/RTT 연결 없이(조립된 상태)
@@ -205,6 +202,12 @@ typedef enum {
  */
 #define BLE_DISCONNECT_STANDBY_TIMEOUT_TICKS 220
 
+/* [v1.0.6] 끊김 시간은 루프 횟수가 아니라 실제 경과 ms로 잰다(m_i2c.c). v1.0.2부터 측정 한 번이 tick
+ * 여러 개에 걸쳐 루프 횟수가 실제 시간보다 적게 세어졌고, 그만큼 grace가 22초보다 길어져 ring buffer
+ * (RING_BUFFER_CAPACITY=220 레코드)가 넘쳤다(v1.0.4 실기 로그: dropped_count=149). 250ms 주기면 22초에
+ * lit 88 + dark 약 29 = 약 117 레코드로 용량 안이다. */
+#define BLE_DISCONNECT_STANDBY_TIMEOUT_MS (BLE_DISCONNECT_STANDBY_TIMEOUT_TICKS * (1000U / SAMPLE_RATE_HZ))
+
 /* STANDBY 중 "살아있음 + 연결 대기 중"을 알리는 저전력 점멸 패턴 — LED1(640nm)만
  * BLE_STANDBY_BLINK_PERIOD_TICKS(2초)마다 BLE_STANDBY_BLINK_ON_TICKS(100ms) 짧게 켠다.
  */
@@ -225,9 +228,9 @@ typedef enum {
  * gain/ATIME/ASTEP)을 1개 추가로 삽입한다. 다크(주변광+dark current)는 생리신호(맥동)보다
  * 훨씬 느리게 변하므로 lit과 1:1로 잴 필요가 없다는 원칙은 그대로 유지.
  * [2026-09-29] 원래 10:1이었는데, dark 기준점의 최신성(정밀도)을 조금 더 높이기 위해
- * 3:1로 변경 — 절충안(사용자 결정). 주의: dark 프레임은 별도 tick이 아니라 해당 활성
- * tick 안에서 lit 측정 직후 추가로 한 번 더 트리거+적분하는 방식(m_i2c.c acquire_common()
- * 호출부 참고)이라, 이 값을 낮출수록 AS7341/I2C 활성 듀티가 유의미하게 늘어난다(10:1일 때
+ * 3:1로 변경 — 절충안(사용자 결정). 주의: dark 프레임은 별도 cycle이 아니라 lit 슬롯
+ * 3개(640/680/980) 바로 뒤에 같은 cycle 안에서 한 번 더 트리거+적분하는 방식(v1.0.5, m_i2c.c
+ * acquire_dark_sample() 호출부 참고)이라, 이 값을 낮출수록 AS7341/I2C 활성 듀티가 유의미하게 늘어난다(10:1일 때
  * 평균 활성 듀티 약 36% → 3:1일 때 약 43%, 1:1이면 약 66%까지 증가 — 실측 없이 추정한
  * 구조적 계산이며 실측 검증 필요). BLE 전송량도 그만큼 늘어나므로 §6 전력 최적화
  * 항목(TX power/batch flush interval)과 함께 검토해서 정함 — 2026-09-29 대화 참고.
@@ -235,6 +238,32 @@ typedef enum {
  * 배열 크기가 아니라 실제 push 빈도만 늘어나는 것이라 기존 용량 여유로 흡수된다.
  */
 #define DARK_FRAME_LIT_INTERVAL 3
+
+/* --- LED 순차 측정 슬롯 (v1.0.5, m_i2c.c apply_pending_ble_config()) ---
+ * cycle 시작마다 640 → 680 → 980 슬롯을 이어서 측정하고, lit 3개마다 dark 슬롯을 하나 더
+ * 붙인다. 슬롯 = 적분(CONFIG active, ms) + 트리거·AVALID 폴링·센서 2개 읽기 오버헤드.
+ * dark가 붙는 cycle(슬롯 4개)도 cycle 안에 끝나도록 적분을 (cycle / 4 - LIT_SLOT_OVERHEAD_MS)
+ * 까지만 허용한다. 오버헤드 10ms는 I2C 100kHz 기준 계산 추정(약 6~10ms) — 스코프 실측 필요.
+ * 상한 250ms: AVALID 대기(적분 + 100ms)가 센서 2개·lit+dark로 겹쳐도 watchdog(4s) 안에 들도록.
+ */
+#define LIT_SLOT_OVERHEAD_MS 10
+#define LIT_SLOTS_PER_CYCLE_MAX (NIRS_WAVELENGTH_COUNT + 1)
+#define LIT_SLOT_MAX_INTEGRATION_MS 250
+
+/* [v1.0.6] 측정 주기 하한 — RTC tick(100ms)에 한 번 깨어나 그 tick 안의 측정 시각까지만 기다리므로
+ * tick보다 짧은 주기는 만들 수 없다. */
+#define MEAS_PERIOD_MIN_MS (1000U / SAMPLE_RATE_HZ)
+
+/* [v1.0.6, 2026-11-27 주말 고정값 시험] 1이면 앱 CONFIG의 cycle/active를 무시하고 아래 고정값으로
+ * 측정한다(전원 인가 직후부터). LED PWM과 sync_tick_ms는 CONFIG 값을 그대로 쓴다. 시험이 끝나면
+ * 0으로 돌려 CONFIG 값을 쓰게 한다(사용자 결정 대기).
+ *   TEST_FIXED_PERIOD_MS      : 640 → 680 → 980 (+3번에 1번 dark) 측정을 시작하는 주기
+ *   TEST_FIXED_INTEGRATION_MS : 슬롯 1개의 적분 시간
+ * 250ms / 50ms면 dark가 붙는 주기(슬롯 4개)가 약 4 x (50 + 6~10) = 224~240ms(추정)로 250ms 안에 든다.
+ */
+#define TEST_FIXED_TIMING 1
+#define TEST_FIXED_PERIOD_MS 250
+#define TEST_FIXED_INTEGRATION_MS 50
 
 #ifdef __cplusplus
 }

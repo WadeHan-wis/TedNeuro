@@ -64,6 +64,8 @@ extern "C" {
 
 #define AS7341_SMUX_CHANNEL_COUNT 6
 #define AS7341_MEASURE_TIMEOUT_MS 200
+/* [v1.0.5] 적분이 길면 AVALID 대기 한도를 적분 + 이 값으로 늘린다(최소 AS7341_MEASURE_TIMEOUT_MS). */
+#define AS7341_MEASURE_TIMEOUT_MARGIN_MS 100
 
 /* _ref_fnirs_example(src/as7341.c)와 동일하게 ATIME은 고정하고 ASTEP만 가변으로 적분시간을
  * 조절한다(2026-09-21, "레퍼런스와 동일 세팅" 정정 — m_i2c_as7341_set_integration_time() 참고). */
@@ -86,6 +88,7 @@ extern "C" {
 typedef struct {
 	const struct device *i2c_dev;
 	bool initialized;
+	uint16_t integration_ms; /* set_integration_time()이 기록, read_raw() AVALID 대기 한도 계산용 */
 } m_i2c_as7341_dev_t;
 
 /* dev: 호출부가 소유한 인스턴스 상태. i2c_bus: DEVICE_DT_GET(DT_NODELABEL(i2c0/i2c1)) 결과. */
@@ -94,12 +97,12 @@ module_err_t m_i2c_as7341_init(m_i2c_as7341_dev_t *dev, const struct device *i2c
 /* gain/integration time 설정. 런타임 변경 시 호출부에서 반드시 변경 시점을 로그/패킷에
  * 기록해야 한다 (codingstandard.md §6, 누락 시 리뷰 반려 사유).
  *
- * integration_20ms_units: BLE AS7341_CONFIG의 integration time 필드와 동일 단위(1 unit=20ms
- * 목표치, ATIME 고정+ASTEP 가변으로 환산 — _ref_fnirs_example과 동일 방식, 2026-09-21).
+ * integration_ms: 적분 시간(ms). ATIME 고정(99)+ASTEP 가변으로 환산해 0.278ms 단위로 내림한다
+ * (_ref_fnirs_example과 같은 방식, 2026-09-21). [v1.0.5] 예전 20ms 단위 인자를 ms로 바꿨다 —
+ * 20ms 단위는 레퍼런스 앱 CONFIG 관례일 뿐 센서 제약이 아니다.
  */
 module_err_t m_i2c_as7341_set_gain(m_i2c_as7341_dev_t *dev, uint16_t gain);
-module_err_t m_i2c_as7341_set_integration_time(m_i2c_as7341_dev_t *dev,
-						uint8_t integration_20ms_units);
+module_err_t m_i2c_as7341_set_integration_time(m_i2c_as7341_dev_t *dev, uint16_t integration_ms);
 
 /* 새 적분 사이클을 명시적으로 시작한다(SP_EN 재기록) — LED를 켠 "다음"에 호출해야
  * 이번 적분 구간이 LED on 구간과 동기화된다(2026-09-22, architecture.md §11 항목5).

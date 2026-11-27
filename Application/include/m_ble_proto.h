@@ -12,10 +12,13 @@
  * AS7341_CONFIG(0x1525, read+write) — **v5(2026-10-28): 12바이트**, 리틀엔디안.
  * 미사용이던 location interval·LED4 PWM을 빼고 앱–디바이스 공유 tick(sync_tick_ms)을
  * 추가했다. 구 10바이트 write는 길이 검사에서 거부된다(하위 호환 없음, 앱·FW 동시 변경).
- *   offset 0    : integration time (u8, 1 unit = 20ms)
+ *   offset 0    : integration time (u8, 1 unit = 20ms) — [v1.0.5] FW가 쓰지 않는다(적분 = active)
  *   offset 1-3  : LED1~3 PWM (u8 각각, 0~100%) — LED1→640nm, LED2→680nm, LED3→980nm
- *   offset 4-5  : cycle period (u16 LE, ms)
- *   offset 6-7  : active window (u16 LE, ms) — active > cycle이면 cycle로 클램프
+ *   offset 4-5  : cycle period (u16 LE, ms) — [v1.0.5] cycle 시작마다 640 → 680 → 980 슬롯을 이어서
+ *                 측정하고(lit 3개마다 dark 슬롯 추가) 남는 시간은 쉰다. [v1.0.6] 100ms 반올림 없이
+ *                 ms 그대로(하한 100ms). TEST_FIXED_TIMING=1 빌드는 cycle/active를 무시한다.
+ *   offset 6-7  : active window (u16 LE, ms) — [v1.0.5] 슬롯 1개(LED 1개)의 적분 시간(ms).
+ *                 상한 = min(cycle / 4 - 10ms, 250ms), 넘으면 잘라서 적용(경고 로그)
  *   offset 8-11 : sync_tick_ms (u32 LE) — 앱이 가진 현재 공유 tick. 받는 순간 디바이스
  *                 tick을 이 값으로 맞추고 이후 경과 ms를 더한다(m_ctrl_set_shared_tick()).
  *                 첫 연동은 0, 재싱크는 앱의 현재 tick. read는 마지막으로 받은 값(없으면 0).
@@ -28,12 +31,7 @@
  * 계승했고, v3는 그 record를 여러 개 이어붙이는 배치 헤더만 추가한 것이다.
  *
  *   offset 0        : sample_count (u8) — 이 프레임에 실린 레코드 개수(1 이상)
- *   offset 1-4      : meas_elapsed_ms (u32 LE) — v6: 이 프레임 **첫 레코드**의 측정 경과 시간
- *                     (연결 후 첫 CONFIG부터 디바이스 k_uptime 기준 ms, 재싱크 영향 없음,
- *                     첫 CONFIG 전·STANDBY 후 재연결 전에는 0). 나머지 레코드 값은 앱이
- *                     `meas_elapsed_ms + (timestamp_ms[i] - timestamp_ms[0])`로 구한다(같은
- *                     프레임 안에서 재싱크가 일어나면 그 차이만큼 어긋남).
- *   offset 5..       : sample_count개의 14바이트 레코드가 이어짐. 레코드 포맷:
+ *   offset 1..       : sample_count개의 14바이트 레코드가 이어짐. 레코드 포맷:
  *     +0-3 : timestamp_ms (u32 LE) — v5: 공유 tick(ms), 프레임 적분 완료 시점
  *            (v4까지는 timestamp_us, RTC 100ms 단위 이론값)
  *     +4-7 : seq_num (u32 LE) — 부팅 세션 내내 단조증가, 재연결 후 gap 식별용
@@ -43,7 +41,7 @@
  *
  * 배치 크기(sample_count)는 고정이 아니라 **협상된 ATT MTU에서 자동 산출**한다
  * (`m_ble.c` MTU exchange 콜백 참고) — MTU 협상 실패/구버전 중앙기기는 자동으로
- * sample_count=1(레코드 1개, v6 기준 19바이트)로 축소되어 별도 레거시 포맷 없이 동일 파서로
+ * sample_count=1(레코드 1개, 15바이트)로 축소되어 별도 레거시 포맷 없이 동일 파서로
  * 처리된다. DATA0/DATA1은 각자 자기 센서의 레코드만 담아 독립적으로 완전한 프레임을
  * 유지한다(한쪽 notify가 유실돼도 다른 쪽은 timestamp/seq_num을 그대로 보존).
  *
@@ -110,10 +108,10 @@ extern "C" {
  * (2) 레코드 +0-3을 timestamp_ms(공유 tick)로 변경 — 크기·오프셋은 그대로. (3) 다크
  * 프레임은 **바로 앞 lit과 같은 seq_num**을 쓰고 bit31만 1이다 — 마스크 후 같은 순번 2개는
  * lit/dark 짝(유실 아님), 유실 판단은 lit 순번만으로 한다.
- * v6(2026-11-20): DATA0/DATA1 헤더 1→5바이트 — sample_count 뒤에 meas_elapsed_ms(u32 LE,
- * 측정 시작 후 경과 시간) 추가. 레코드(14바이트)·CONFIG는 그대로.
+ * [v1.0.4] 11/20에 만든 v6(헤더에 meas_elapsed_ms u32 추가, 헤더 5바이트)는 기존 v5 앱과
+ * 호환되지 않아 사용자 결정으로 철회 — v5(헤더 1바이트)로 복귀했다.
  */
-#define BLE_PROTOCOL_VERSION 6
+#define BLE_PROTOCOL_VERSION 5
 
 /* 위 v4 주석 참고 — 배칭 레코드 seq_num 필드 안에서 다크 프레임 여부를 나타내는 비트. */
 #define BLE_PROTO_SEQ_DARK_FLAG_BIT 0x80000000UL
@@ -134,10 +132,10 @@ ssize_t m_ble_proto_on_config_write(struct bt_conn *conn, const struct bt_gatt_a
 
 /* 배칭 프레임 레코드/헤더 길이 (위 AS7341_DATA0/DATA1 v3 스펙 참고). */
 #define BLE_PROTO_BATCH_RECORD_LEN 14
-#define BLE_PROTO_BATCH_HEADER_LEN 5
+#define BLE_PROTO_BATCH_HEADER_LEN 1
 
 /* MTU 247(ATT payload 244byte, architecture.md §2.4 목표치) 기준 상한 —
- * (244 - BLE_PROTO_BATCH_HEADER_LEN) / BLE_PROTO_BATCH_RECORD_LEN = 17 (v6 헤더 5바이트도 17).
+ * (244 - BLE_PROTO_BATCH_HEADER_LEN) / BLE_PROTO_BATCH_RECORD_LEN = 17.
  * m_ble.c가 실제 협상된 MTU로 이보다 작은 실사용 배치 크기를 매 연결마다 계산한다.
  */
 #define BLE_PROTO_BATCH_MAX_SAMPLES 17

@@ -56,8 +56,8 @@ bool m_ctrl_is_safe_state(void);
  * 결합하지 않고 CTRL을 거친다 (architecture.md §2.2, codingstandard.md §4:
  * Acquisition↔BLE는 ring buffer로만 통신). m_ble가 연결 콜백에서
  * m_ctrl_notify_ble_connected()를, 연결 해제 콜백에서 m_ctrl_notify_ble_disconnected()를
- * 호출하면, m_i2c는 m_ctrl_is_ble_connected()를 polling해서 "디바이스 On 순차점등 →
- * BLE 10회 점멸 → 측정" 전환과, 연결 해제 시 다시 처음 상태로 되돌리는 시점을 판단한다
+ * 호출하면, m_i2c는 m_ctrl_is_ble_connected()를 polling해서 "디바이스 On 연동 대기 점멸 →
+ * 측정" 전환과, 연결 해제 시 다시 처음 상태로 되돌리는 시점을 판단한다
  * (2026-09-16, R2-2 재연결 시나리오 구현).
  */
 void m_ctrl_notify_ble_connected(void);

@@ -18,10 +18,6 @@ typedef struct {
 	/* 앱–디바이스 공유 tick(ms), 적분 완료 시점 — BLE_PROTOCOL_VERSION 5부터 S2 관례(us)
 	 * 대신 사용(m_ctrl_get_shared_tick_ms() 참고). */
 	uint32_t timestamp_ms;
-	/* 측정 시작(연결 후 첫 CONFIG 적용) 후 경과 ms, 디바이스 k_uptime 기준 — 공유 tick과 달리
-	 * 재싱크에 영향받지 않는다. 첫 CONFIG 전·STANDBY 후 재연결 전에는 0. BLE에는 notify 헤더에
-	 * 첫 레코드 값만 나간다(BLE_PROTOCOL_VERSION 6, m_ble_proto.h). */
-	uint32_t meas_elapsed_ms;
 	uint32_t seq_num;          /* lit마다 증가, 다크는 직전 lit과 같은 값(누락 검출은 lit 기준) */
 
 	/* raw[NIR_SENSOR_1/2][640/680/980nm] — 보드에 AS7341이 2개(pinmap.md §3, 각각

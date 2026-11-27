@@ -990,6 +990,77 @@
     없음). **하드웨어 검증 미실시** — BLE 실측 전류소비 변화(AT-06)는 별도 확인 필요
     (효과가 있더라도 매우 작을 것으로 예상, 리스크 낮은 정정 성격).
 
+## v1.0.6 주말 고정값 시험: 주기 250ms / 적분 50ms, 측정 시각을 ms 단위로 (2026-11-27, `dev/led_sequential`)
+
+- **고정값 시험 빌드** (사용자 결정): `config_app.h` `TEST_FIXED_TIMING`=1이면 앱 CONFIG의 cycle/active를 무시하고
+  `TEST_FIXED_PERIOD_MS`=250 / `TEST_FIXED_INTEGRATION_MS`=50으로 전원 인가 직후부터 측정한다. LED PWM·sync_tick은 CONFIG 값 사용.
+  시험 후 0으로 돌릴지는 사용자 결정 대기.
+- **측정 시각 스케줄을 ms 단위로** — 예전 tick 카운터 게이팅은 100ms 단위 반올림이라 250ms를 주면 300ms가 됐다.
+  RTC tick(100ms, Bresenham 보정)은 그대로 두고, 측정 시작을 공유 tick 기준 주기 배수(0, 250, 500 …ms)에 맞춘다.
+  tick에 깨어났을 때 다음 측정 시각이 다음 tick 전이면 그 시각까지 `k_sleep`(100ms 미만)한 뒤 측정한다.
+  - 측정이 주기를 조금 넘으면(예: dark 주기) 다음 tick에서 바로 측정해 그리드로 복귀, 주기 이상 밀리면 다음 배수로 재정렬.
+    재싱크로 공유 tick이 뒤로 크게 움직이면(주기 + 100ms 초과) 다음 배수로 다시 잡는다.
+  - CONFIG 경로(`TEST_FIXED_TIMING`=0)도 cycle을 ms 그대로 쓴다(하한 `MEAS_PERIOD_MIN_MS`=100). 이 경로는 컴파일만 확인.
+  - 제거: `s_gate_cycle_ticks`·`s_gate_tick_count`·`ms_to_ticks_clamped()`·`shared_tick_index_now()`·`is_gate_active_tick()`와
+    v1.0.2의 tick 카운터 재정렬 블록. 추가: `s_meas_period_ms`·`s_next_meas_ms`·`next_meas_boundary()`.
+- 250/50 예상 타이밍(추정, 실측 전): 슬롯 약 56~60ms, 측정 구간 약 170~180ms, dark 주기 약 224~240ms → 250ms 안. 파장당 4Hz.
+- **[버그 수정] BLE 끊김 grace를 실제 경과 ms로 잰다**: 예전에는 루프 횟수(220회 = 22초 가정)로 셌는데, v1.0.2부터 측정 한 번이
+  tick 여러 개에 걸쳐 루프 횟수가 실제 시간보다 적게 세어져 grace가 22초보다 길어졌고 ring buffer(220 레코드)가 넘쳤다
+  (v1.0.4 실기 RTT 로그: 측정 38분에 끊김 → `Ring buffer overflow, dropped_count=149` → STANDBY). `s_disconnect_tick_count` →
+  `s_disconnected`/`s_disconnect_start_ms`(k_uptime), 기준 `BLE_DISCONNECT_STANDBY_TIMEOUT_MS`(= 220 tick × 100ms = 22000ms).
+  250ms 주기면 22초 동안 약 117 레코드(lit 88 + dark 약 29)로 용량 안. 실기 재현 시험은 미실시.
+- 버전: `Application/VERSION` 1.0.6+0, `FW_VERSION_PATCH`=6, BLE 이름 `TedNeuro_v1.0.6`. Flash 75.20%, RAM 92.50%.
+
+## v1.0.5 CONFIG active = 슬롯 적분 시간(ms), cycle 안에 3슬롯 + 3 cycle마다 dark (2026-11-27, `dev/led_sequential`)
+
+- **측정 방식 변경** (사용자 결정): cycle 시작마다 640 → 680 → 980 슬롯을 이어서 측정하고, 남는 시간은 쉰다.
+  - 슬롯 = LED 1개 ON + 센서 2개 동시 적분 + 읽기. 켠 LED의 파장 채널 값만 레코드에 넣는다.
+  - **CONFIG active = 슬롯 1개의 적분 시간(ms)**. CONFIG offset 0 `integration_time`(20ms 단위)은 쓰지 않는다.
+  - 적분을 ms 단위로 설정: `m_i2c_as7341_set_integration_time(dev, integration_ms)`. ATIME 99 고정, ASTEP 0.278ms 단위 내림
+    (예: 50ms → 49.76ms). 예전 20ms 단위는 레퍼런스 앱 관례일 뿐 센서 제약이 아니다(데이터시트 DS000504 Eq.1).
+  - dark: lit 레코드 3개마다 1개, 같은 cycle 안에서 980 슬롯 바로 뒤에 측정(기존 3:1 유지).
+  - 적분 상한 = min(cycle / 4 − `LIT_SLOT_OVERHEAD_MS`(10), `LIT_SLOT_MAX_INTEGRATION_MS`(250)). dark가 붙는 cycle(슬롯 4개)도
+    cycle 안에 끝나게 하려는 것. 넘으면 잘라서 적용하고 경고 로그. 300ms면 최대 65ms. 오버헤드 10ms는 I2C 100kHz 기준 계산 추정
+    (트리거 약 1.2ms + AVALID 폴링 1~2ms + 읽기 약 3ms) — 스코프 실측 필요.
+  - 레코드/BLE 포맷 그대로(프로토콜 v5). cycle마다 lit 레코드 1개, timestamp = 980 슬롯 끝(680은 슬롯 1개, 640은 슬롯 2개 앞선 값).
+  - 레코드는 0으로 초기화하고 채운다 — 도중에 실패한 센서 값은 이전 값 대신 0으로 남는다(status에 오류).
+  - 게이팅: cycle 시작 tick에서만 측정(`is_gate_active_tick()` = `count % cycle == 0`), `s_gate_active_ticks` 제거.
+  - 예전 dark 경로("dark 뒤 보정 sleep 후 다음 lit 직접 측정") 제거 — dark가 같은 cycle 안에 끝나므로 필요 없음.
+  - **active == cycle 연속 점등(v1.0.1-1 전파 인증용) 제거** — 인증 종료(사용자 확인). `s_led_continuous` 삭제.
+  - AS7341 AVALID 대기 한도: 고정 200ms → max(200, 적분 + 100ms)(`m_i2c_as7341_dev_t.integration_ms` 추가).
+  - 첫 CONFIG 전 기본값(cycle 100ms, 적분 20ms)에서는 dark가 붙는 cycle이 100ms를 약간 넘는다 — 측정 시작 전 구간이라 그대로 둔다.
+  - 문서: `m_ble_proto.h` CONFIG 주석, `protocol_version_v5.md`에 v1.0.5 의미 변경 절.
+  - 예: cycle 300 / active 50 → 파장당 3.3Hz, 슬롯 약 56~60ms(추정), 측정 구간 약 180ms(dark cycle 약 240ms).
+- 버전: `Application/VERSION` 1.0.5+0, `FW_VERSION_PATCH`=5, BLE 이름 `TedNeuro_v1.0.5`. RAM 92.50%(변화 없음).
+
+## v1.0.4 프로토콜 v5 복귀 — 측정 경과 시간 제거 (2026-11-27, `dev/led_sequential`)
+
+- **[프로토콜 변경] BLE_PROTOCOL_VERSION 6 → 5** (사용자 결정): 11/20에 추가한 DATA0/DATA1 헤더의 `meas_elapsed_ms`
+  (u32)를 빼서 헤더를 다시 1바이트(`sample_count`)로 돌린다. 프레임 = `[sample_count u8] + N × 14B 레코드`(v1.0.1과 같음).
+  v6 헤더가 기존 v5 앱 파서와 호환되지 않아서다(길이 검사하는 파서는 전부 버리고, 안 하는 파서는 4바이트 밀려 읽음).
+  - 제거: `nirs_sample_t.meas_elapsed_ms`, `m_i2c.c`의 `s_meas_started`/`s_meas_start_ms`(첫 CONFIG에서 설정, STANDBY에서 해제),
+    `m_ble_proto_encode_batch()`의 헤더 기록. `BLE_PROTO_BATCH_HEADER_LEN` 5 → 1.
+  - 유지: `m_ble.c` 배치 크기 계산에서 헤더 길이를 빼는 수정(11/20 버그 수정, 헤더 1바이트 기준으로 동작). MTU 247에서 배치 17개는 같다.
+  - VERSION characteristic(0x1528)의 protocol_version도 5로 돌아간다. CONFIG·레코드는 변경 없음.
+  - 동작 변경(LED 순차 점멸, 980nm 표기, 연동 대기 640nm 점멸, 연결 즉시 측정)은 v1.0.3 그대로.
+- 버전: `Application/VERSION` 1.0.4+0, `FW_VERSION_PATCH`=4, BLE 이름 `TedNeuro_v1.0.4`.
+
+## v1.0.3 BLE 연동 대기 LED 표시 변경, 연결 직후 점멸 제거 (2026-11-27, `dev/led_sequential`)
+
+- **BLE 연결 전(디바이스 On, 연동 대기) LED 표시 변경** (사용자 결정): 기존 "LED 3개를 1개씩 1초 간격 순차 점등"(20%) →
+  **640nm LED만 20% duty로 0.5 s ON / 0.5 s OFF(1 s 주기) 점멸**. 진입 시 켜진 상태부터 시작한다.
+  - 적용 경로 3곳: 부팅 후 `i2c_init()` 진입, `handle_device_on_tick()`, BLE 끊김 시 `reset_to_device_on()`.
+  - `config_app.h`: `I2C_LED_DEVICE_ON_STEP_TICKS` 제거 → `I2C_LED_PAIRING_DUTY_PERMILLE`(200, 처음 30%에서 사용자 지시로 20%로 변경)/`_PERIOD_TICKS`(10)/
+    `_ON_TICKS`(5). `s_device_on_led_index` 제거.
+  - 그대로인 것: 부팅 버전 점멸(3개, 3회), STANDBY 점멸(640nm 20%, 2 s마다 100 ms), 측정.
+- **BLE 연결 직후 10회 점멸 제거** (사용자 결정): 연결되면(연동 대기·STANDBY 재연결 모두) 바로 측정 시퀀스로 넘어간다.
+  `I2C_LED_MODE_BLE_BLINK`·`handle_ble_blink_tick()`·`I2C_LED_BLE_CONNECT_BLINK_COUNT`와, 점멸 중 끊김 경로에서만
+  쓰던 `reset_to_device_on()` 제거(끊김 후 동작은 기존대로 grace 측정 → STANDBY), 전환은 `enter_acquisition()`
+  (게이팅 카운터를 다음 공유 tick 인덱스로 맞추는 기존 처리 그대로). 예전에는 점멸 2초 동안 앱 CONFIG가 먼저 도착했지만,
+  이제는 CONFIG 전에 기본 설정(적분 20ms, 매 tick, 그리드 미정렬, meas_elapsed 0)으로 측정된 레코드가 몇 개 나갈 수 있다.
+  - v1.0.0 배포 문서(`release_docs/03_디바이스`)의 "1초 간격 순차 점등"은 v1.0.0 동작 설명이라 그대로 둔다.
+- 버전: `Application/VERSION` 1.0.3+0, `FW_VERSION_PATCH`=3, BLE 이름 `TedNeuro_v1.0.3`.
+
 ## v1.0.2 LED 순차 점멸 (2026-11-27, `dev/led_sequential` 작업 트리 — 미커밋)
 
 - **lit 측정을 LED 동시 점등 → 파장별 순차 점멸로 변경** (사용자 결정 4건, 2026-11-27).
