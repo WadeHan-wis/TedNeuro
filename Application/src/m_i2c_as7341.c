@@ -297,12 +297,12 @@ module_err_t m_i2c_as7341_read_raw(m_i2c_as7341_dev_t *dev, uint16_t raw_out[NIR
 	}
 
 	/* datasheet DS000504 Figure 7/22 기준: 640nm에 가장 가까운 필터는 F7(630nm),
-	 * 680nm은 F8(680nm, 정확히 일치), 950nm(스펙)/980nm(실장)은 NIR(910nm)가 가장 가깝다
+	 * 680nm은 F8(680nm, 정확히 일치), 980nm은 NIR(910nm)가 가장 가깝다
 	 * (m_i2c_as7341.h 상단 채널 매핑 주석 참고).
 	 */
 	raw_out[NIRS_WAVELENGTH_640NM] = channels[AS7341_CH_F7];
 	raw_out[NIRS_WAVELENGTH_680NM] = channels[AS7341_CH_F8];
-	raw_out[NIRS_WAVELENGTH_950NM] = channels[AS7341_CH_NIR];
+	raw_out[NIRS_WAVELENGTH_980NM] = channels[AS7341_CH_NIR];
 
 	LOG_DBG("AS7341(%s) raw F5,F6,F7,F8,Clear,NIR = %u %u %u %u %u %u", dev->i2c_dev->name,
 		channels[0], channels[1], channels[2], channels[3], channels[4], channels[5]);

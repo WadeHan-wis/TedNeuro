@@ -65,7 +65,7 @@
 (펌웨어 프로토콜 v3, `Application/include/m_ble_proto.h` 참고):
 
 - **AS7341_CONFIG (0x1525, write, 10바이트)**: offset 2~5가 LED1~4 PWM 듀티(%,
-  0~100). LED1=640nm, LED2=680nm, LED3=950nm, LED4는 미사용(무시됨). 이 값을
+  0~100). LED1=640nm, LED2=680nm, LED3=980nm, LED4는 미사용(무시됨). 이 값을
   쓰면 **다음 tick부터 즉시 반영**된다(오늘 실기로 재확인, 지연 없음).
 - **AS7341_DATA0/DATA1 (0x1526/0x1527, notify)**: 각 센서(NIR1/NIR2)의
   red630/red680/nir raw 값을 실시간으로 받을 수 있다.

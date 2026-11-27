@@ -3,7 +3,7 @@
 #include "m_i2c_led.h"
 
 /* app.overlay의 zephyr,user pwms 프로퍼티 인덱스 순서 = nirs_wavelength_t 순서
- * (640/680/950nm). PWM0 채널 0/1/2 = P0.04/P0.05/P0.06 (pinmap.md §2).
+ * (640/680/980nm). PWM0 채널 0/1/2 = P0.04/P0.05/P0.06 (pinmap.md §2).
  */
 static const struct pwm_dt_spec s_led_pwm[NIRS_WAVELENGTH_COUNT] = {
 	PWM_DT_SPEC_GET_BY_IDX(DT_PATH(zephyr_user), 0),

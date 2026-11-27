@@ -40,8 +40,7 @@
 };
 
 /*
- * LED PWM (pinmap.md §2): LED1(640nm)=P0.04, LED2(680nm)=P0.05, LED3(PoC v1
- * 실장 980nm, 스펙 950nm)=P0.06. 전부 PWM0의 채널 0/1/2로 묶는다.
+ * LED PWM (pinmap.md §2): LED1(640nm)=P0.04, LED2(680nm)=P0.05, LED3(980nm)=P0.06. 전부 PWM0의 채널 0/1/2로 묶는다.
  * NPN 트랜지스터 베이스 직결(R17~R20=0Ω) 구조라 GPIO High = LED ON (active-high,
  * nordic,invert 불필요) — pinmap.md §2 회로 그대로.
  */
@@ -77,7 +76,7 @@
 };
 
 /* m_i2c_led.c가 PWM_DT_SPEC_GET_BY_IDX(DT_PATH(zephyr_user), N)으로 참조한다.
- * 인덱스 순서는 config_app.h의 nirs_wavelength_t(640/680/950nm) 순서와 일치해야 한다.
+ * 인덱스 순서는 config_app.h의 nirs_wavelength_t(640/680/980nm) 순서와 일치해야 한다.
  * TODO(open-item): PWM 주파수(현재 1kHz, 1ms 주기)는 임시값 — Rev1 AS7341 실측 시
  * integration time과의 상호작용을 보고 재조정한다.
  *

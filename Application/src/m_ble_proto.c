@@ -111,10 +111,10 @@ uint16_t m_ble_proto_encode_batch(nir_sensor_id_t sensor_id, const nirs_sample_t
 		sys_put_le32(wire_seq, &out_buf[offset + 4]);
 
 		/* Red630/Red680/NIR, 전부 u16 LE. raw_out 매핑은 m_i2c_as7341.c에서
-		 * 이미 640NM=F7(~630nm)/680NM=F8(680nm)/950NM=NIR로 확정. */
+		 * 이미 640NM=F7(~630nm)/680NM=F8(680nm)/980NM=NIR로 확정. */
 		sys_put_le16(sample->raw[sensor_id][NIRS_WAVELENGTH_640NM], &out_buf[offset + 8]);
 		sys_put_le16(sample->raw[sensor_id][NIRS_WAVELENGTH_680NM], &out_buf[offset + 10]);
-		sys_put_le16(sample->raw[sensor_id][NIRS_WAVELENGTH_950NM], &out_buf[offset + 12]);
+		sys_put_le16(sample->raw[sensor_id][NIRS_WAVELENGTH_980NM], &out_buf[offset + 12]);
 
 		offset += BLE_PROTO_BATCH_RECORD_LEN;
 	}

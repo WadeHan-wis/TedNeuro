@@ -129,8 +129,8 @@ Implementation notes for the receiving application:
 
 ## 6. Known hardware caveats affecting interpretation
 
-- **LED3 wavelength**: specified as 950nm, but the currently deployed prototype board ("PoC v1") is populated with a 980nm LED part instead. Firmware field names and this document refer to it as "950nm" throughout for consistency, but the actual physical wavelength is 980nm on current hardware.
-- **"NIR" channel**: this is the AS7341's NIR photodiode channel (~910nm peak response), used as the closest available filter to the 950/980nm LED — it is a raw ADC channel, not a derived or named-wavelength-specific measurement.
+- **LED3 wavelength**: 980nm (MTE9730CP).
+- **"NIR" channel**: this is the AS7341's NIR photodiode channel (~910nm peak response), used as the closest available filter to the 980nm LED — it is a raw ADC channel, not a derived or named-wavelength-specific measurement.
 - **Sensor 2 (DATA1) baseline signal** is consistently much weaker than sensor 1 (DATA0): typically 5-80 counts versus 1,500-5,000 counts on a sleeping wearer (sensor 2 is the far detector). It can also differ by a factor of 3-4 between sessions of the same device (placement dependent). It should not be assumed to be a parsing error.
 - **A sensor that fails initialization at boot is excluded until the next reboot** and its raw fields are sent as **0** for the whole session. The protocol has no status field, so an excluded sensor cannot be distinguished from a genuine zero reading except by the value staying exactly 0. Known cause under investigation: poor solder contact on the sensor package on some prototype units (reflowing the sensor restored operation on the units tested). Applications should treat a channel that is constantly 0 as "sensor unavailable".
 - **No wear-detection status.** The device cannot tell whether it is on the skin. A detached device keeps streaming; typical signs in raw counts are a sudden change of the NIR/640nm ratio and of the sensor 2 level, followed by flat signals without a cardiac component. Detached segments should be excluded from analysis by the application.

@@ -10,7 +10,7 @@
  * gain/integration time은 초기 검증 단계에서 고정값 사용 (architecture.md §4/§5).
  *
  * 채널-파장 매핑 (2026-09-15, AS7341 datasheet DS000504 v3-00 Figure 7/22로 검증):
- * 우리 프로젝트 파장(640/680/950nm)에 가장 가까운 필터는 F7(630nm)/F8(680nm)/NIR(910nm)이다
+ * 우리 프로젝트 파장(640/680/980nm)에 가장 가까운 필터는 F7(630nm)/F8(680nm)/NIR(910nm)이다
  * (F1~F4는 415~515nm대라 무관). 따라서 SMUX는 F5~F8+Clear+NIR 그룹으로 구성해야 한다.
  *
  * TODO(open-item): SMUX RAM 20바이트 정확한 값은 이 datasheet에 없다(ams AN000633 앱노트

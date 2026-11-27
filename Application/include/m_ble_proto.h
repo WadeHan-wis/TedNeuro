@@ -13,7 +13,7 @@
  * 미사용이던 location interval·LED4 PWM을 빼고 앱–디바이스 공유 tick(sync_tick_ms)을
  * 추가했다. 구 10바이트 write는 길이 검사에서 거부된다(하위 호환 없음, 앱·FW 동시 변경).
  *   offset 0    : integration time (u8, 1 unit = 20ms)
- *   offset 1-3  : LED1~3 PWM (u8 각각, 0~100%) — LED1→640nm, LED2→680nm, LED3→950nm
+ *   offset 1-3  : LED1~3 PWM (u8 각각, 0~100%) — LED1→640nm, LED2→680nm, LED3→980nm
  *   offset 4-5  : cycle period (u16 LE, ms)
  *   offset 6-7  : active window (u16 LE, ms) — active > cycle이면 cycle로 클램프
  *   offset 8-11 : sync_tick_ms (u32 LE) — 앱이 가진 현재 공유 tick. 받는 순간 디바이스

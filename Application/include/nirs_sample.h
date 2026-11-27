@@ -24,7 +24,7 @@ typedef struct {
 	uint32_t meas_elapsed_ms;
 	uint32_t seq_num;          /* lit마다 증가, 다크는 직전 lit과 같은 값(누락 검출은 lit 기준) */
 
-	/* raw[NIR_SENSOR_1/2][640/680/950nm] — 보드에 AS7341이 2개(pinmap.md §3, 각각
+	/* raw[NIR_SENSOR_1/2][640/680/980nm] — 보드에 AS7341이 2개(pinmap.md §3, 각각
 	 * 독립 I2C) 실장돼 있어 센서별로 raw intensity를 분리 보존한다. */
 	uint16_t raw[NIR_SENSOR_COUNT][NIRS_WAVELENGTH_COUNT];
 

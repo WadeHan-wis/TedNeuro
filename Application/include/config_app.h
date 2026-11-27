@@ -20,7 +20,7 @@ extern "C" {
  */
 #define FW_VERSION_MAJOR 1
 #define FW_VERSION_MINOR 0
-#define FW_VERSION_PATCH 1
+#define FW_VERSION_PATCH 2
 
 /* nirs_sample_t.fw_version(uint16_t)에 담기 위한 패킹: MAJOR(4bit)|MINOR(4bit)|PATCH(8bit) */
 #define FW_VERSION_PACKED \
@@ -56,7 +56,7 @@ extern "C" {
 typedef enum {
 	NIRS_WAVELENGTH_640NM = 0,
 	NIRS_WAVELENGTH_680NM,
-	NIRS_WAVELENGTH_950NM,
+	NIRS_WAVELENGTH_980NM,
 	NIRS_WAVELENGTH_COUNT,
 } nirs_wavelength_t;
 

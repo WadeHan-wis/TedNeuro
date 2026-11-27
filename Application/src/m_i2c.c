@@ -81,7 +81,7 @@ static uint8_t s_device_on_led_index;
 static uint8_t s_device_on_tick_count;
 
 /* BLE AS7341_CONFIG로 설정 가능한 파장별 LED duty (permille). 기본값은 "매뉴얼 조합"
- * 250/500/750‰(=25/50/75%, 640/680/950nm) — 2026-09-28 3박 실측 비교 끝에 고정
+ * 250/500/750‰(=25/50/75%, 640/680/980nm) — 2026-09-28 3박 실측 비교 끝에 고정
  * 운용값으로 확정된 것과 동일(architecture.md §11 항목5 7차 결정). 앱이 CONFIG를
  * 한 번도 안 보내도 확정값 그대로 측정되게 하기 위해 2026-09-29 기존 placeholder
  * (500‰=50/50/50%)에서 변경 — CONFIG write가 들어오면 apply_pending_ble_config()가
@@ -409,6 +409,48 @@ static void recover_as7341_or_escalate(int sensor_idx, module_err_t err)
 	}
 }
 
+/* sensor_ok[i]가 true인 센서만 트리거→읽기한다. NIR1/NIR2를 먼저 둘 다 트리거해서 적분이
+ * 동시에 진행되게 한 뒤 순서대로 읽는다 — 트리거→읽기를 센서별로 번갈아 하면 적분
+ * 대기시간이 순차로 더해져 의도한 측정 주기(Cycle)보다 느려짐(v0.1.23, m_i2c_as7341.h 참고).
+ * 실패한 센서는 sensor_ok[i]를 false로 내려, 같은 tick(순차 점멸의 남은 슬롯 포함)에서
+ * recovery를 두 번 시도하지 않게 한다. hw_saturated는 슬롯 결과를 OR로 누적한다. */
+static void trigger_and_read_sensors(nirs_sample_t *sample, bool sensor_ok[NIR_SENSOR_COUNT],
+				     uint16_t raw_out[NIR_SENSOR_COUNT][NIRS_WAVELENGTH_COUNT],
+				     bool hw_saturated[NIR_SENSOR_COUNT])
+{
+	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		if (!sensor_ok[i]) {
+			continue;
+		}
+
+		module_err_t err = m_i2c_as7341_trigger_measurement(&s_as7341[i]);
+
+		if (err != MODULE_ERR_OK) {
+			sample->status = err;
+			recover_as7341_or_escalate(i, err);
+			sensor_ok[i] = false;
+		}
+	}
+
+	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		if (!sensor_ok[i]) {
+			continue;
+		}
+
+		bool saturated = false;
+		module_err_t err = m_i2c_as7341_read_raw(&s_as7341[i], raw_out[i], &saturated);
+
+		if (err != MODULE_ERR_OK) {
+			sample->status = err;
+			recover_as7341_or_escalate(i, err);
+			sensor_ok[i] = false;
+		} else {
+			s_i2c_fault_streak[i] = 0;
+			hw_saturated[i] = hw_saturated[i] || saturated;
+		}
+	}
+}
+
 /* dark=true면 LED를 전부 끈 채로(주변광+dark current만) 측정한다 — gain/ATIME/ASTEP은
  * lit과 절대 바꾸지 않는다(같은 조건이어야 앱이 lit_raw-dark_raw로 스케일링 없이 뺄 수
  * 있음, AS7341은 곱연산이 아니라 적분시간에 선형 비례하는 누적연산이기 때문 — 사용자
@@ -427,60 +469,53 @@ static void acquire_common(nirs_sample_t *sample, bool dark)
 	sample->status = MODULE_ERR_OK;
 	sample->is_dark = dark;
 
-	for (int wl = 0; wl < NIRS_WAVELENGTH_COUNT; wl++) {
-		if (dark) {
-			sample->led_duty[wl] = 0;
-		} else {
-			/* BLE AS7341_CONFIG로 설정된 duty 사용 (기본값 500‰) — apply_pending_ble_config() 참고. */
-			sample->led_duty[wl] = s_led_duty_permille[wl];
-			m_i2c_led_set_duty((nirs_wavelength_t)wl, sample->led_duty[wl]);
-		}
-	}
-
-	/* NIR1/NIR2를 먼저 둘 다 트리거해서 적분이 동시에 진행되게 한 뒤, 그 다음에
-	 * 순서대로 읽는다 — 트리거→읽기를 센서별로 번갈아 하면 적분 대기시간이 순차로
-	 * 더해져 의도한 측정 주기(Cycle)보다 느려짐(v0.1.23, m_i2c_as7341.h 주석 참고). */
-	bool triggered_ok[NIR_SENSOR_COUNT] = {false};
+	bool sensor_ok[NIR_SENSOR_COUNT];
+	bool hw_saturated[NIR_SENSOR_COUNT] = {false};
 
 	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		sensor_ok[i] = s_as7341_ready[i];
 		if (!s_as7341_ready[i]) {
 			/* [버그 수정, 2026-09-29] 부팅 시 초기화 실패로 배제된 센서 — 재시도
 			 * 없이(재부팅 전까지 계속 배제, TODO(open-item) 참고) raw는 0으로 둔다. */
 			memset(sample->raw[i], 0, sizeof(sample->raw[i]));
-			continue;
-		}
-
-		module_err_t err = m_i2c_as7341_trigger_measurement(&s_as7341[i]);
-
-		if (err != MODULE_ERR_OK) {
-			sample->status = err;
-			recover_as7341_or_escalate(i, err);
-		} else {
-			triggered_ok[i] = true;
 		}
 	}
 
-	bool hw_saturated[NIR_SENSOR_COUNT] = {false};
+	for (int wl = 0; wl < NIRS_WAVELENGTH_COUNT; wl++) {
+		/* BLE AS7341_CONFIG로 설정된 duty 사용 — apply_pending_ble_config() 참고. */
+		sample->led_duty[wl] = dark ? 0U : s_led_duty_permille[wl];
+	}
 
-	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
-		if (!triggered_ok[i]) {
-			/* 이번 tick 트리거부터 실패한 센서는 읽기도 스킵 — 같은 tick에 recovery를
-			 * 두 번 시도하지 않는다(위 트리거 루프에서 이미 처리됨). */
-			continue;
+	if (dark || s_led_continuous) {
+		/* dark(LED 전부 OFF)와 인증용 연속 점등은 기존처럼 적분 1회로 3파장을 같이 읽는다. */
+		if (!dark) {
+			for (int wl = 0; wl < NIRS_WAVELENGTH_COUNT; wl++) {
+				m_i2c_led_set_duty((nirs_wavelength_t)wl, sample->led_duty[wl]);
+			}
 		}
+		trigger_and_read_sensors(sample, sensor_ok, sample->raw, hw_saturated);
+	} else {
+		/* [v1.0.2] 순차 점멸 — 640 → 680 → 980 순서로 LED 1개만 켜고 슬롯마다 CONFIG
+		 * 적분시간 그대로 적분해서, 켠 LED의 파장 채널 값만 가져온다. 동시 점등 때 섞이던
+		 * 다른 LED 빛(크로스토크)을 빼기 위함(2026-11-27 사용자 결정). 레코드/BLE 포맷은
+		 * 그대로이고, 파장마다 측정 시각이 슬롯 1개씩 다르다(아래 timestamp 주석 참고). */
+		uint16_t slot_raw[NIR_SENSOR_COUNT][NIRS_WAVELENGTH_COUNT];
 
-		module_err_t err = m_i2c_as7341_read_raw(&s_as7341[i], sample->raw[i],
-							  &hw_saturated[i]);
+		for (int wl = 0; wl < NIRS_WAVELENGTH_COUNT; wl++) {
+			m_i2c_led_set_duty((nirs_wavelength_t)wl, sample->led_duty[wl]);
+			trigger_and_read_sensors(sample, sensor_ok, slot_raw, hw_saturated);
+			m_i2c_led_set_duty((nirs_wavelength_t)wl, 0);
 
-		if (err != MODULE_ERR_OK) {
-			sample->status = err;
-			recover_as7341_or_escalate(i, err);
-		} else {
-			s_i2c_fault_streak[i] = 0;
+			for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+				if (sensor_ok[i]) {
+					sample->raw[i][wl] = slot_raw[i][wl];
+				}
+			}
 		}
 	}
 
-	/* 적분 완료 시점 = 마지막 센서 읽기까지 끝난 지금 (I2C 읽기 시간만큼 늦게 찍힘). */
+	/* 적분 완료 시점 = 마지막 센서 읽기까지 끝난 지금 (I2C 읽기 시간만큼 늦게 찍힘).
+	 * 순차 점멸에서는 마지막(980nm) 슬롯 기준이다 — 680은 슬롯 1개, 640은 슬롯 2개 앞선다. */
 	sample->timestamp_ms = m_ctrl_get_shared_tick_ms();
 	sample->meas_elapsed_ms = s_meas_started ? (k_uptime_get_32() - s_meas_start_ms) : 0U;
 
@@ -829,17 +864,21 @@ void m_i2c_task_entry(void *p1, void *p2, void *p3)
 						m_ctrl_report_error(next_err);
 					}
 					s_dark_frame_tick_counter++;
+				}
 
-					/* 이번 tick 안에서 (lit+dark+보정대기+다음 lit)까지 실제로는
-					 * cycle_ticks만큼의 시간이 통째로 더 지나갔다 — 아래 공통
-					 * trailing s_gate_tick_count++(이 tick 자신의 1회분)와 합쳐
-					 * 총 (cycle_ticks+1)회분만큼 카운터를 전진시켜서, 다음
-					 * is_gate_active_tick() 판정이 실제 경과 시간과 어긋나지 않게
-					 * 한다. 일부러 세마포어를 비우지 않는다 — 그 사이 쌓인 신호
-					 * 1개(binary라 최대 1개)는 바로 다음 tick(비활성)이 알아서
-					 * 빠르게 소비해 자연스럽게 맞아떨어짐(2026-09-30 시뮬레이션
-					 * 검증, 실기 검증 필요). */
-					s_gate_tick_count += s_gate_cycle_ticks;
+				/* [v1.0.2] 이번 tick 처리 중에 지나간 RTC tick만큼 카운터를 맞춘다. 순차
+				 * 점멸은 lit 1회가 슬롯 3개라(적분 100ms면 약 330ms) tick 여러 개에 걸치고,
+				 * dark 경로는 (lit+dark+보정대기+다음 lit)까지 이어진다. 예전 dark 경로의
+				 * += cycle_ticks는 lit이 1 tick 안에 끝난다는 가정이라 순차 점멸에서는 모자란다.
+				 * 공유 tick 기준으로 마지막에 지나간 tick의 인덱스로 맞추고(그리드는 첫
+				 * CONFIG에서 공유 tick에 맞춰져 있음), 일부러 세마포어를 비우지 않는다 —
+				 * binary라 1개만 남은 신호를 아래 ++ 다음 루프가 곧바로 그 tick으로 소비한다.
+				 * 첫 CONFIG 전 기본 게이팅(1/1 tick)에서는 인덱스가 판정에 영향이 없다. */
+				uint32_t last_tick_idx =
+					m_ctrl_get_shared_tick_ms() / (1000U / SAMPLE_RATE_HZ);
+
+				if (last_tick_idx > s_gate_tick_count) {
+					s_gate_tick_count = last_tick_idx - 1U;
 				}
 			} else {
 				m_i2c_led_all_off();

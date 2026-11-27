@@ -9,7 +9,7 @@
  *            측정이 아직 없어 원칙과 충돌하지 않는다.
  * Depends  : app.overlay의 &pwm0 + zephyr,user pwms 프로퍼티
  *
- * 640/680/950nm(PoC v1 LED3 실장은 980nm, architecture.md §11) LED를 PWM duty로
+ * 640/680/980nm LED를 PWM duty로
  * 개별 구동한다 (연속점등 금지, architecture.md §5).
  * LED 상태 시나리오(디바이스 On/BLE 연동 점멸/측정 시퀀스)는 m_i2c.c가 관리한다.
  */

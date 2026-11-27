@@ -18,7 +18,7 @@ One note up front: the GATT UUIDs you referenced (`...1525...`, `...1526...`) ma
 
 **Q1–5: Not answerable — this does not exist in the firmware.** The MCU only acquires and transmits raw data per wavelength (Red630/Red680/NIR); it performs no Beer-Lambert conversion, no extinction-coefficient math, no baseline/reference logic, and computes no "water-sensitive" derived signal.
 
-Physical wavelengths in use: LED1 = 640nm, LED2 = 680nm, LED3 = 980nm. The channel labeled "NIR" in the protocol is the AS7341's NIR photodiode channel (peak response ~910nm), used as the closest available filter to the 950/980nm source — it is a raw ADC channel, not a derived measurement.
+Physical wavelengths in use: LED1 = 640nm, LED2 = 680nm, LED3 = 980nm. The channel labeled "NIR" in the protocol is the AS7341's NIR photodiode channel (peak response ~910nm), used as the closest available filter to the 980nm source — it is a raw ADC channel, not a derived measurement.
 
 ## B. Signal / contact quality (Q6–10)
 

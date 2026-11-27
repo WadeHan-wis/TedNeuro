@@ -19,7 +19,7 @@
 
 > **[2026-10-08 현황] v1.0.0 릴리스 완료.** 아래 Rev1 목표(3파장 raw 정확 획득)는 v1.0 사양으로 확정·검증됐다. v1.0 확정 사항은 `v1.0_결정사항.md`, 파라미터는 `v1.0_파라미터_확정.md`, 릴리스 내용과 알려진 제약은 `RELEASE_NOTES_v1.0.0.md`를 본다. 이 문서의 나머지 부분은 설계 근거이며 아래 §9·§11의 단계·미확정 표기는 작성 시점 기준이다. Battery/Thermal·생산검사·페어링·flash 로컬 저장은 v1.0 범위 밖(v1.x 이월)이다.
 
-> **각 파장(640/680/950nm)별 LED 데이터를 분리해서, AS7341로부터 I2C를 통해 정확하게 읽어오는 것**이 현재 단계의 최우선 목표다. Source multiplexing 타이밍, dark-frame subtraction, SQI, batching 등 세부 조정 사항은 **이 정확한 raw 데이터 획득이 검증된 이후** 개발하면서 순차적으로 결정한다.
+> **각 파장(640/680/980nm)별 LED 데이터를 분리해서, AS7341로부터 I2C를 통해 정확하게 읽어오는 것**이 현재 단계의 최우선 목표다. Source multiplexing 타이밍, dark-frame subtraction, SQI, batching 등 세부 조정 사항은 **이 정확한 raw 데이터 획득이 검증된 이후** 개발하면서 순차적으로 결정한다.
 
 이 문서의 §5~7 중 LED/AS7341 정책·BLE 파라미터 구조·Ring buffer 구조·배터리 Runtime 목표는 **2026-09-15부로 확정**되었다. Thermal 세부 수치와 배터리 용량/DFU/생산검사/규제 요구사항, 논문 내 모순 2건은 여전히 **보류**다 (§11 참고).
 
@@ -159,7 +159,7 @@ LFCLK → RTC(100ms event) → ISR(timestamp+semaphore만)
 
 ## 4. 데이터 무결성 / 패킷 설계 원칙
 
-**RAW 데이터 보존 원칙**: MCU에서 Δ[H2O]로 가공하지 않고 **3파장(640/680/950nm) raw optical intensity를 그대로 보존**한다. 추후 소광계수/DPF/필터링/캘리브레이션이 바뀌어도 원자료로 재분석 가능해야 하기 때문이다. 역할 분리: **Device = acquisition 중심, PC/Server = 생리신호 처리 중심.**
+**RAW 데이터 보존 원칙**: MCU에서 Δ[H2O]로 가공하지 않고 **3파장(640/680/980nm) raw optical intensity를 그대로 보존**한다. 추후 소광계수/DPF/필터링/캘리브레이션이 바뀌어도 원자료로 재분석 가능해야 하기 때문이다. 역할 분리: **Device = acquisition 중심, PC/Server = 생리신호 처리 중심.**
 
 패킷/샘플에 포함할 필드:
 
@@ -167,7 +167,7 @@ LFCLK → RTC(100ms event) → ISR(timestamp+semaphore만)
 |---|---|
 | timestamp | 32bit ms, 앱–디바이스 공유 tick(적분 완료 시점) — v1.0.1(프로토콜 v5)부터. v1.0.0까지는 S2 관례 32bit us(RTC 100ms 이론값) |
 | monotonic sequence number | 누락 검출용 |
-| 640/680/950nm raw intensity | 3파장 개별 |
+| 640/680/980nm raw intensity | 3파장 개별 |
 | sensor gain, integration time | 변경 시점 추적용 |
 | LED drive setting/duty | PWM duty 값 |
 | battery 상태 | — |
@@ -184,7 +184,7 @@ Gain/Integration Time은 **초기 검증 단계에서는 고정**한다 (런타�
 
 - **LED 구동방식: PWM duty 제어** (연속점등 아님). Rev1(LED source multiplexing) 단계에서 3파장 시퀀싱과 함께 구현한다.
 - **AS7341 gain/integration time**: §4 원칙대로 초기 검증 단계에서 고정값 사용. 채널별 saturation 임계 게인은 Rev1 착수 시 실측으로 확정한다.
-- 파장 채택 부품: 640nm = **XZM2CRK54WA-8**, 680nm = **OIS-330 IE680** (Opto International), 950nm = **MTE9730CP** (Marktech Optoelectronics). Photodetector = **AS7341** (ams OSRAM). Source-detector 거리 = 30mm(3cm, 논문 Fig.3C/Monte Carlo와 정합 확인됨).
+- 파장 채택 부품: 640nm = **XZM2CRK54WA-8**, 680nm = **OIS-330 IE680** (Opto International), 980nm = **MTE9730CP** (Marktech Optoelectronics, λp=980nm). Photodetector = **AS7341** (ams OSRAM). Source-detector 거리 = 30mm(3cm, 논문 Fig.3C/Monte Carlo와 정합 확인됨).
 
 ## 6. 전력 / BLE 최적화 방향
 
@@ -281,7 +281,7 @@ Normal → Warning → LED current/duty 감소 → LED OFF
 | Rev | 범위 | 핵심 산출물 |
 |---|---|---|
 | Rev 0 | S1 구조/S2 프로토콜 이식 + Zephyr 스캐폴드 | 신규 NCS 프로젝트, 모듈 구조 이식, RTC 100ms 스켈레톤, CTRL 상태머신 |
-| Rev 1 | **Optical Acquisition (현 최우선)** | 파장별(640/680/950nm) 분리된 정확한 I2C raw data 획득, LED PWM 시퀀싱, 패킷 반영 |
+| Rev 1 | **Optical Acquisition (현 최우선)** | 파장별(640/680/980nm) 분리된 정확한 I2C raw data 획득, LED PWM 시퀀싱, 패킷 반영 |
 | Rev 2 | BLE Streaming + OTA | ring buffer, batching, packet loss 검출, reconnect, **OTA(MCUboot+SMP) 업데이트/롤백** |
 | Rev 3 | Reliability | watchdog, sensor recovery, battery/temperature monitor, 열보호 상태머신(임시 threshold), 통합 스모크 테스트 |
 | Rev 4 | Signal Validation | raw 신호 검증, 운동/breath-holding 실험, Δ[H2O] 재현성 |
@@ -340,7 +340,8 @@ Rev0~3(+OTA)는 **17근무일**(2026-09-14~10-12, 공휴일 제외)로 일정이
    — 참고문헌: Ban et al., *Sci. Adv.* 12, eaed2056 (2026) "A soft wearable near-infrared
    spectroscopy system for detecting brain water dynamics linked to glymphatic activity
    during sleep" (`docs/nirs_thesis.pdf`). 이 논문은 640/680/950nm LED(680nm=OIS-330 IE680,
-   950nm=MTE9730CP) + AS7341 포토디텍터 + **source-detector 30mm** + **10Hz 샘플링**으로 우리
+   950nm=MTE9730CP — 논문은 950nm라고 적었지만 이 품번을 찾아보면 피크 980nm 제품이다. 우리 LED3와
+   같은 부품) + AS7341 포토디텍터 + **source-detector 30mm** + **10Hz 샘플링**으로 우리
    구조와 시스템 레벨 파라미터가 거의 동일하나, AS7341 레지스터 수준(gain/ATIME 등) 설정값은
    논문에 없다(과학 논문 특성상 당연히 로우레벨 firmware 설정은 미기재). 신호처리는 modified
    Beer-Lambert law(HbO/HbR/H2O extinction matrix + DPF 보정)를 사용하며, 이는 향후 Rev1
@@ -386,13 +387,13 @@ Rev0~3(+OTA)는 **17근무일**(2026-09-14~10-12, 공휴일 제외)로 일정이
      `s_smux_config_f5f8_clear_nir[20]`과 **20바이트 전부 완전 일치**함을 확인. ams 공식
      앱노트(AN000633) 원문 대조는 아니지만, 레지스터별 라우팅 근거가 명시된 자료와 바이트
      단위로 일치하므로 SMUX 매핑 자체는 정확한 것으로 판단 — **채널 간 상대비율 불일치의
-     원인은 SMUX 매핑 오류가 아니다.** 다음 조사 방향은 LED 파장별 광출력(640/680/950nm
+     원인은 SMUX 매핑 오류가 아니다.** 다음 조사 방향은 LED 파장별 광출력(640/680/980nm
      각 LED의 실제 광량) 밸런스 쪽으로 전환 필요.
    - **AS7341 정밀 보정 계획 v1 (2026-09-22, 주간과제3 산출물)** — 사용자 결정: 레퍼런스와
      "물리적으로 동일한 광학 표준"이 아니라는 한계를 인지한 채로, 일단 **레퍼런스의 채널
      비율(red680/red630≈6~8배, nir/red630≈4~6배)에 근접하도록 LED 듀티를 실험적으로
      맞춰본다** (엄밀한 정량 캘리브레이션이 아니라 참고용 근사).
-     - LED1(640nm)/LED2(680nm)/LED3(950nm) 듀티는 이미 BLE CONFIG 패킷으로 0~100%
+     - LED1(640nm)/LED2(680nm)/LED3(980nm) 듀티는 이미 BLE CONFIG 패킷으로 0~100%
        런타임 조정 가능(`m_i2c.c apply_pending_ble_config()`, `s_led_duty_permille[]`,
        기본값 전 채널 50%) — **펌웨어 코드 변경 없이 앱에서 듀티 값만 바꿔서 실험 가능**.
      - 절차: ① 현재(전 채널 50%) 기준 raw 비율 재확인 → ② LED2/LED3 듀티를 올리거나
@@ -585,7 +586,7 @@ Rev0~3(+OTA)는 **17근무일**(2026-09-14~10-12, 공휴일 제외)로 일정이
          — LED 구동 회로(`LED_V3.SchDoc` 스키매틱) 분석: VDD3.3V→전류제한저항
          (R15=90Ω/R16=50Ω/R19=90Ω)→LED(D2/D3/D4)→Q4/Q5/Q6(`DTC123TET1G`, 베이스
          저항 내장형 "digital transistor") 컬렉터, 베이스 저항 R17/R18/R20은 전부
-         0Ω(직결) — **스위칭 경로에 커패시터가 전혀 없음**. LED 3종(640/680/950nm)
+         0Ω(직결) — **스위칭 경로에 커패시터가 전혀 없음**. LED 3종(640/680/980nm)
          모두 형광체 변환 없는 직접발광 소자라 광학적 잔광 요인도 없음. RC
          지연은 LED 접합 커패시턴스(수~수십 pF) 기준 τ=R×C 계산 시 ns 단위로
          무시 가능 — DTC123TET1G 자체도 GPIO 직결 스위칭용 소신호 트랜지스터라
@@ -1085,11 +1086,10 @@ Rev0~3(+OTA)는 **17근무일**(2026-09-14~10-12, 공휴일 제외)로 일정이
       미추가. 시뮬레이션 스크립트는 세션 임시 폴더라 보존 안 됨.
 
 ### 다음 보드 리비전 반영 예정 (하드웨어 개선 항목, 확정됨 — 일정만 대기)
-- **LED3 파장 부품 교체**: 스펙(§0/§5/§9)은 950nm이나, PoC v1 보드(`SCH_fNIRS_Sleep_Project.pdf`) 실장 부품은
-  **MTE9730CP(λp=980nm)**로 확인됨 (`pinmap.md` §7 참고). 950nm이 원래 스펙이 맞고, 980nm은 PoC v1의
-  임시/오차 실장이다. **다음 PCB 리비전에서 950nm 부품으로 교체**한다. 그 전까지 PoC v1로 진행하는 모든
-  측정/검증은 실제 LED3 파장이 980nm이라는 점을 감안해서 해석한다 (펌웨어 코드/패킷 필드명은 그대로
-  "950nm"으로 유지 — 소프트웨어가 실제 파장을 알 필요는 없고 raw intensity만 보존하면 되므로).
+- **LED3 파장 = 980nm 확정 (2026-11-27 사용자 결정)**: 실장 부품 MTE9730CP(λp=980nm, `pinmap.md` §7)를
+  그대로 쓴다. 9/14에 "스펙 950nm, 다음 리비전에서 950nm로 교체"로 정리했던 항목은 취소한다. 코드 상수
+  (`NIRS_WAVELENGTH_980NM`)와 모든 문서를 980nm로 통일했다. 논문(Ban 2026)은 950nm를 썼다고 적었지만,
+  논문이 밝힌 950nm LED 품번(MTE9730CP)을 찾아보면 피크 980nm 제품이다. 즉 우리 LED3와 같은 부품이다.
 - **온도센서 부재 (2026-09-16 확인, §7 관련)**: PoC v1 보드에 NTC/디지털 온도센서가 전혀 없다 — §7의
   Thermal 상태머신(Normal→Warning→Duty감소→OFF)은 현재 보드로는 구현 불가능하다. **다음 PCB 리비전에서
   LED 근처(피부 접촉부에 가까운 위치)에 온도센서를 추가**해야 한다. 참고: nRF52832 내장 다이(die) 온도센서는
