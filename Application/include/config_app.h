@@ -20,7 +20,7 @@ extern "C" {
  */
 #define FW_VERSION_MAJOR 1
 #define FW_VERSION_MINOR 0
-#define FW_VERSION_PATCH 6
+#define FW_VERSION_PATCH 7
 
 /* nirs_sample_t.fw_version(uint16_t)에 담기 위한 패킹: MAJOR(4bit)|MINOR(4bit)|PATCH(8bit) */
 #define FW_VERSION_PACKED \
@@ -218,7 +218,7 @@ typedef enum {
  * sanity check 임계값. LOW_SIGNAL은 노이즈 플로어 근접값으로 판정한다.
  * [정정, 2026-09-28] SATURATION은 더 이상 이 고정 임계값으로 판정하지 않는다 —
  * AS7341 STATUS2의 ASAT_ANALOG/ASAT_DIGITAL 비트(하드웨어가 게인/적분시간과 무관하게
- * 직접 판정, m_i2c_as7341.c read_raw()/m_i2c.c check_sensor_sanity() 참고)로 대체돼
+ * 직접 판정, m_i2c_as7341.c wait_data_ready()/m_i2c.c check_sensor_sanity() 참고)로 대체돼
  * "채널별/게인별 정확한 풀스케일 계산" TODO 자체가 해소됐다.
  */
 #define AS7341_LOW_SIGNAL_THRESHOLD 10
@@ -242,11 +242,11 @@ typedef enum {
 /* --- LED 순차 측정 슬롯 (v1.0.5, m_i2c.c apply_pending_ble_config()) ---
  * cycle 시작마다 640 → 680 → 980 슬롯을 이어서 측정하고, lit 3개마다 dark 슬롯을 하나 더
  * 붙인다. 슬롯 = 적분(CONFIG active, ms) + 트리거·AVALID 폴링·센서 2개 읽기 오버헤드.
- * dark가 붙는 cycle(슬롯 4개)도 cycle 안에 끝나도록 적분을 (cycle / 4 - LIT_SLOT_OVERHEAD_MS)
- * 까지만 허용한다. 오버헤드 10ms는 I2C 100kHz 기준 계산 추정(약 6~10ms) — 스코프 실측 필요.
+ * [v1.0.7] 오버헤드 실측: v1.0.6 수면 데이터(2026-12-02, 적분 50ms)에서 슬롯 1개 68~69ms → 약 19ms.
+ * 예전 가정 10ms로는 dark가 붙는 주기가 250ms를 매번 24ms 넘었다. 원인 분해(I2C 약 6ms + 나머지)는 스코프 확인 필요.
  * 상한 250ms: AVALID 대기(적분 + 100ms)가 센서 2개·lit+dark로 겹쳐도 watchdog(4s) 안에 들도록.
  */
-#define LIT_SLOT_OVERHEAD_MS 10
+#define LIT_SLOT_OVERHEAD_MS 20
 #define LIT_SLOTS_PER_CYCLE_MAX (NIRS_WAVELENGTH_COUNT + 1)
 #define LIT_SLOT_MAX_INTEGRATION_MS 250
 
@@ -254,14 +254,28 @@ typedef enum {
  * tick보다 짧은 주기는 만들 수 없다. */
 #define MEAS_PERIOD_MIN_MS (1000U / SAMPLE_RATE_HZ)
 
+/* [v1.0.7] cycle(period)/active(적분) 유효 조건 — 슬롯 4개(lit 3 + dark 1)에 슬롯당 마진을 더한 시간보다
+ * period가 반드시 커야 한다. 조건을 벗어난 CONFIG는 잘라서 쓰지 않고 통째로 적용하지 않는다(m_ble_proto.c). */
+#define MEAS_MIN_INTEGRATION_MS 10 /* AVALID 뒤 센서 2개를 읽는 약 3ms 동안 다음 적분이 끝나 값이 덮이지 않게 */
+#define MEAS_TIMING_IS_VALID(period_ms, integ_ms)                                                \
+	(((integ_ms) >= MEAS_MIN_INTEGRATION_MS) && ((integ_ms) <= LIT_SLOT_MAX_INTEGRATION_MS) && \
+	 ((period_ms) >= MEAS_PERIOD_MIN_MS) &&                                                   \
+	 ((uint32_t)(period_ms) > (uint32_t)LIT_SLOTS_PER_CYCLE_MAX * ((integ_ms) + LIT_SLOT_OVERHEAD_MS)))
+
+/* [v1.0.7] 첫 유효 CONFIG 전 기본값(m_i2c.c, m_ble_proto.c read-back 기본값과 같게 유지).
+ * 300ms > 4 x (50 + 20) = 280ms. */
+#define MEAS_DEFAULT_PERIOD_MS 300
+#define MEAS_DEFAULT_INTEGRATION_MS 50
+
 /* [v1.0.6, 2026-11-27 주말 고정값 시험] 1이면 앱 CONFIG의 cycle/active를 무시하고 아래 고정값으로
  * 측정한다(전원 인가 직후부터). LED PWM과 sync_tick_ms는 CONFIG 값을 그대로 쓴다. 시험이 끝나면
  * 0으로 돌려 CONFIG 값을 쓰게 한다(사용자 결정 대기).
  *   TEST_FIXED_PERIOD_MS      : 640 → 680 → 980 (+3번에 1번 dark) 측정을 시작하는 주기
  *   TEST_FIXED_INTEGRATION_MS : 슬롯 1개의 적분 시간
- * 250ms / 50ms면 dark가 붙는 주기(슬롯 4개)가 약 4 x (50 + 6~10) = 224~240ms(추정)로 250ms 안에 든다.
+ * [v1.0.7] 사용자 결정으로 0(앱 CONFIG 사용). 1로 켤 때도 고정값이 MEAS_TIMING_IS_VALID를 만족해야
+ * 빌드된다(m_i2c.c BUILD_ASSERT) — 250/50은 실측 슬롯 기준 4 x 70 = 280ms라 만족하지 않는다.
  */
-#define TEST_FIXED_TIMING 1
+#define TEST_FIXED_TIMING 0
 #define TEST_FIXED_PERIOD_MS 250
 #define TEST_FIXED_INTEGRATION_MS 50
 

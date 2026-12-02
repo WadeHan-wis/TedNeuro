@@ -990,6 +990,29 @@
     없음). **하드웨어 검증 미실시** — BLE 실측 전류소비 변화(AT-06)는 별도 확인 필요
     (효과가 있더라도 매우 작을 것으로 예상, 리스크 낮은 정정 성격).
 
+## v1.0.7 앱 CONFIG 사용 복귀, LED는 적분 동안만, 잘못된 CONFIG는 적용 안 함 (2026-12-02, `dev/led_sequential`)
+
+- **배경(실측)**: v1.0.6 수면 데이터(12/02, 5.3시간)의 타임스탬프로 슬롯 1개 68~69ms(적분 50ms + 오버헤드 약 19ms) 확인.
+  코드는 오버헤드를 10ms로 가정해, dark가 붙는 주기가 274ms로 250ms를 매번 24ms 넘었고 lit 간격이 250/274/226ms로 흔들렸다.
+  LED는 슬롯 전체(약 69ms, 채널 읽기·복구 포함) 동안 켜져 있었다.
+- **앱 CONFIG 사용**(사용자 결정): `TEST_FIXED_TIMING` 1 → 0. cycle = 3파장(+dark) 전체 주기, active = LED 1개의 적분 시간(ms).
+- **LED는 적분 동안만 켠다**(사용자 요청): LED on → 센서 2개 트리거 → 둘 다 AVALID → LED off → 채널 읽기 → (실패 센서) 복구.
+  `m_i2c_as7341_read_raw()`를 `m_i2c_as7341_wait_data_ready()` + `m_i2c_as7341_read_channels()`로 나눴다.
+  `trigger_and_read_sensors()` → `measure_slot(wl, ...)`(dark는 `MEAS_SLOT_DARK`).
+- **유효 조건**(`MEAS_TIMING_IS_VALID`): active 10~250ms, cycle ≥ 100ms, **cycle > 4 × (active + 20ms)**.
+  `LIT_SLOT_OVERHEAD_MS` 10 → 20(실측 19ms). active 하한 10ms(`MEAS_MIN_INTEGRATION_MS`) — AVALID 뒤 센서 2개를 읽는 동안 다음 적분이 끝나 값이 덮이지 않게.
+- **잘못된 CONFIG는 적용 안 함**(사용자 요청): LED > 100% 또는 cycle/active가 조건 밖이면 offset 0-7을 잘라서 쓰지 않고 통째로 버린다
+  (`m_ble_proto.c`, 직전 유효값 유지, 경고 로그). sync_tick은 반영하고 쓰기 응답은 성공. read-back은 실제 적용값.
+  예전: LED > 100%는 100으로, active > cycle은 cycle로, active > cycle/4−10은 그 값으로 잘라 적용했다. `m_i2c.c`도 같은 조건으로 한 번 더 확인(방어).
+- **기본값**(첫 유효 CONFIG 전): cycle 300ms / active 50ms(`MEAS_DEFAULT_*`, 예전 100/20은 dark 주기가 넘쳤다).
+  read-back 기본값도 FW 실제값으로 맞춤: LED 25/50/75%, cycle 300, active 50(예전 20/20/20%, 1000, 200은 FW 동작과 달랐다).
+- **dark 연기 안전장치**: lit 3슬롯 뒤 남은 시간이 슬롯 1개(active + 20ms)보다 짧으면 dark를 다음 주기로 미룬다(경과 시간은 k_uptime,
+  예정 시각보다 늦게 시작한 만큼 포함). 첫 회와 100회마다 경고 로그.
+- **[버그 수정] dark 레코드 초기화**: 레코드 전체를 0으로 시작한다. 예전에는 읽기 실패한 센서의 raw가 스택 값으로 남을 수 있었다.
+- `TEST_FIXED_TIMING`=1로 켤 때도 고정값이 조건을 만족해야 빌드된다(BUILD_ASSERT). 250/50은 만족하지 않는다.
+- 예: 앱이 지금 값(cycle 300 / active 100)을 보내면 **거부** → 기본 300/50 유지. 300ms 주기면 active ≤ 54ms, 250ms면 ≤ 42ms.
+- 버전: `Application/VERSION` 1.0.7+0, `FW_VERSION_PATCH`=7, BLE 이름 `TedNeuro_v1.0.7`. Flash 75.59%, RAM 92.50%. 빌드 검증만(하드웨어 미검증).
+
 ## v1.0.6 주말 고정값 시험: 주기 250ms / 적분 50ms, 측정 시각을 ms 단위로 (2026-11-27, `dev/led_sequential`)
 
 - **고정값 시험 빌드** (사용자 결정): `config_app.h` `TEST_FIXED_TIMING`=1이면 앱 CONFIG의 cycle/active를 무시하고

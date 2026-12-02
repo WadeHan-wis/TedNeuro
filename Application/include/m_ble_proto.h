@@ -17,8 +17,11 @@
  *   offset 4-5  : cycle period (u16 LE, ms) — [v1.0.5] cycle 시작마다 640 → 680 → 980 슬롯을 이어서
  *                 측정하고(lit 3개마다 dark 슬롯 추가) 남는 시간은 쉰다. [v1.0.6] 100ms 반올림 없이
  *                 ms 그대로(하한 100ms). TEST_FIXED_TIMING=1 빌드는 cycle/active를 무시한다.
- *   offset 6-7  : active window (u16 LE, ms) — [v1.0.5] 슬롯 1개(LED 1개)의 적분 시간(ms).
- *                 상한 = min(cycle / 4 - 10ms, 250ms), 넘으면 잘라서 적용(경고 로그)
+ *   offset 6-7  : active window (u16 LE, ms) — [v1.0.5] 슬롯 1개(LED 1개)의 적분 시간(ms). [v1.0.7] LED는
+ *                 적분 동안만 켠다. 유효 조건: active 10~250ms, cycle >= 100ms, cycle > 4 x (active + 20ms)
+ *                 (config_app.h MEAS_TIMING_IS_VALID). [v1.0.7] 조건을 벗어나거나 LED가 100%를 넘으면 offset 0-7을
+ *                 통째로 적용하지 않고 직전 유효값을 유지한다(잘라서 적용하지 않음, sync_tick은 반영, 쓰기 응답은
+ *                 성공). read로 실제 적용값을 확인할 수 있다. 기본값 LED 25/50/75%, cycle 300, active 50.
  *   offset 8-11 : sync_tick_ms (u32 LE) — 앱이 가진 현재 공유 tick. 받는 순간 디바이스
  *                 tick을 이 값으로 맞추고 이후 경과 ms를 더한다(m_ctrl_set_shared_tick()).
  *                 첫 연동은 0, 재싱크는 앱의 현재 tick. read는 마지막으로 받은 값(없으면 0).

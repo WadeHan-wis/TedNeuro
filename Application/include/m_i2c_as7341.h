@@ -88,7 +88,7 @@ extern "C" {
 typedef struct {
 	const struct device *i2c_dev;
 	bool initialized;
-	uint16_t integration_ms; /* set_integration_time()이 기록, read_raw() AVALID 대기 한도 계산용 */
+	uint16_t integration_ms; /* set_integration_time()이 기록, wait_data_ready() AVALID 대기 한도 계산용 */
 } m_i2c_as7341_dev_t;
 
 /* dev: 호출부가 소유한 인스턴스 상태. i2c_bus: DEVICE_DT_GET(DT_NODELABEL(i2c0/i2c1)) 결과. */
@@ -107,15 +107,16 @@ module_err_t m_i2c_as7341_set_integration_time(m_i2c_as7341_dev_t *dev, uint16_t
 /* 새 적분 사이클을 명시적으로 시작한다(SP_EN 재기록) — LED를 켠 "다음"에 호출해야
  * 이번 적분 구간이 LED on 구간과 동기화된다(2026-09-22, architecture.md §11 항목5).
  * NIR1/NIR2를 둘 다 사용할 때는 두 인스턴스 모두 이 함수로 먼저 트리거를 걸고
- * (적분이 동시에 진행되게), 그 다음에 m_i2c_as7341_read_raw()를 순서대로 호출한다 —
+ * (적분이 동시에 진행되게), 그 다음에 m_i2c_as7341_wait_data_ready()를 순서대로 호출한다 —
  * 순서를 바꿔서 트리거→읽기를 센서별로 번갈아 하면 적분 대기시간이 순차로 더해져
  * 의도한 측정 주기보다 느려진다(v0.1.23에서 실기로 확인된 회귀, CHANGELOG 참고).
  */
 module_err_t m_i2c_as7341_trigger_measurement(m_i2c_as7341_dev_t *dev);
 
-/* 채널별 raw intensity 1회 읽기 (3파장 raw_out[NIRS_WAVELENGTH_COUNT]에 채움).
- * 호출 전 반드시 m_i2c_as7341_trigger_measurement()로 이번 사이클을 트리거해뒀어야
- * 한다 — 이 함수는 AVALID 폴링(적분 완료 대기)과 채널 읽기만 수행한다.
+/* 적분 완료(AVALID) 대기. 호출 전 반드시 m_i2c_as7341_trigger_measurement()로 이번 사이클을
+ * 트리거해뒀어야 한다. [v1.0.7] 예전 read_raw()를 대기와 읽기(m_i2c_as7341_read_channels())로
+ * 나눴다 — 호출부가 적분이 끝난 직후 LED를 끄고 나서 채널을 읽게 하려는 것(LED는 적분 동안만 켬).
+ * 대기 한도는 max(AS7341_MEASURE_TIMEOUT_MS, 적분 + AS7341_MEASURE_TIMEOUT_MARGIN_MS).
  *
  * out_saturated(2026-09-28, NULL 허용): AVALID가 선 순간 같은 STATUS2 바이트에서
  * ASAT_ANALOG/ASAT_DIGITAL 비트를 함께 확인해 채워준다 — 별도 I2C 트랜잭션 추가 없이
@@ -125,8 +126,13 @@ module_err_t m_i2c_as7341_trigger_measurement(m_i2c_as7341_dev_t *dev);
  * — 저신호(LOW_SIGNAL)는 STATUS2에 해당 비트가 없어 여전히 raw count 소프트 임계값으로
  * 판정한다.
  */
-module_err_t m_i2c_as7341_read_raw(m_i2c_as7341_dev_t *dev, uint16_t raw_out[NIRS_WAVELENGTH_COUNT],
-				    bool *out_saturated);
+module_err_t m_i2c_as7341_wait_data_ready(m_i2c_as7341_dev_t *dev, bool *out_saturated);
+
+/* AVALID 확인 뒤 채널별 raw intensity를 읽는다(3파장 raw_out[NIRS_WAVELENGTH_COUNT]에 채움).
+ * SP_EN이 켜진 동안 센서는 다음 적분을 계속하므로, 적분 1회 시간 안에 읽어야 이번 값이다
+ * (적분 하한 MEAS_MIN_INTEGRATION_MS, config_app.h). */
+module_err_t m_i2c_as7341_read_channels(m_i2c_as7341_dev_t *dev,
+					uint16_t raw_out[NIRS_WAVELENGTH_COUNT]);
 
 #ifdef __cplusplus
 }

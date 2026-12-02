@@ -140,8 +140,8 @@ module_err_t m_i2c_as7341_init(m_i2c_as7341_dev_t *dev, const struct device *i2c
 
 	LOG_INF("AS7341(%s) SMUX 구성 성공 — init 완료", dev->i2c_dev->name);
 
-	/* SP_EN은 여기서 켜지 않는다 — m_i2c_as7341_read_raw()가 매 호출마다 새로 트리거한다
-	 * (아래 read_raw() 주석 참고, 2026-09-22 정정). init에서는 PON만 걸어둔다. */
+	/* SP_EN은 여기서 켜지 않는다 — m_i2c_as7341_trigger_measurement()가 매 측정마다 새로
+	 * 트리거한다(2026-09-22 정정). init에서는 PON만 걸어둔다. */
 	dev->initialized = true;
 	return MODULE_ERR_OK;
 }
@@ -231,10 +231,9 @@ module_err_t m_i2c_as7341_trigger_measurement(m_i2c_as7341_dev_t *dev)
 	return MODULE_ERR_OK;
 }
 
-module_err_t m_i2c_as7341_read_raw(m_i2c_as7341_dev_t *dev, uint16_t raw_out[NIRS_WAVELENGTH_COUNT],
-				    bool *out_saturated)
+module_err_t m_i2c_as7341_wait_data_ready(m_i2c_as7341_dev_t *dev, bool *out_saturated)
 {
-	if (dev == NULL || raw_out == NULL) {
+	if (dev == NULL) {
 		return MODULE_ERR_INVALID_PARAM;
 	}
 
@@ -247,8 +246,8 @@ module_err_t m_i2c_as7341_read_raw(m_i2c_as7341_dev_t *dev, uint16_t raw_out[NIR
 	}
 
 	/* 호출부가 m_i2c_as7341_trigger_measurement()를 이미 호출해뒀다고 가정 — 여기서는
-	 * AVALID 폴링(적분 완료 대기) + 채널 읽기만 수행한다(위 trigger_measurement() 주석
-	 * 참고). */
+	 * AVALID 폴링(적분 완료 대기)만 한다. [v1.0.7] 채널 읽기는 m_i2c_as7341_read_channels()로
+	 * 분리했다 — 호출부가 적분 완료 직후 LED를 끄고 나서 읽을 수 있게. */
 	int err;
 	bool valid = false;
 	uint32_t timeout_ms = (uint32_t)dev->integration_ms + AS7341_MEASURE_TIMEOUT_MARGIN_MS;
@@ -267,7 +266,7 @@ module_err_t m_i2c_as7341_read_raw(m_i2c_as7341_dev_t *dev, uint16_t raw_out[NIR
 		if (status2 & AS7341_STATUS2_AVALID) {
 			valid = true;
 			/* AVALID가 선 바로 그 순간의 STATUS2 바이트에서 함께 확인 —
-			 * 이 값이 latch되는 채널 데이터(아래 CH0_DATA 읽기)와 동일 시점 기준
+			 * 이 값이 latch되는 채널 데이터(m_i2c_as7341_read_channels()의 CH0_DATA 읽기)와 동일 시점 기준
 			 * (datasheet §10.2.7 ASTATUS 설명과 동일 원리). 별도 I2C 트랜잭션 불필요. */
 			if (out_saturated != NULL &&
 			    (status2 & (AS7341_STATUS2_ASAT_ANALOG | AS7341_STATUS2_ASAT_DIGITAL))) {
@@ -282,9 +281,23 @@ module_err_t m_i2c_as7341_read_raw(m_i2c_as7341_dev_t *dev, uint16_t raw_out[NIR
 		return MODULE_ERR_I2C_TIMEOUT;
 	}
 
+	return MODULE_ERR_OK;
+}
+
+module_err_t m_i2c_as7341_read_channels(m_i2c_as7341_dev_t *dev,
+					uint16_t raw_out[NIRS_WAVELENGTH_COUNT])
+{
+	if (dev == NULL || raw_out == NULL) {
+		return MODULE_ERR_INVALID_PARAM;
+	}
+
+	if (!dev->initialized) {
+		return MODULE_ERR_NOT_INITIALIZED;
+	}
+
 	uint8_t ch_data[AS7341_SMUX_CHANNEL_COUNT * 2];
 
-	err = i2c_burst_read(dev->i2c_dev, AS7341_I2C_ADDR, AS7341_REG_CH0_DATA_L,
+	int err = i2c_burst_read(dev->i2c_dev, AS7341_I2C_ADDR, AS7341_REG_CH0_DATA_L,
 			      ch_data, sizeof(ch_data));
 	if (err != 0) {
 		return MODULE_ERR_I2C_TIMEOUT;
