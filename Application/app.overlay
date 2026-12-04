@@ -121,7 +121,9 @@
 	pinctrl-0 = <&i2c1_default>;
 	pinctrl-1 = <&i2c1_sleep>;
 	pinctrl-names = "default", "sleep";
-	clock-frequency = <I2C_BITRATE_STANDARD>;
+	/* [v1.0.9] 순차 점등 빌드는 400kHz(AS7341 fSCL 최대 400kHz, DS000504; 풀업 R1~R4 4.7kΩ, pinmap.md §3).
+	 * 동시 점등 빌드는 led_simultaneous.overlay로 100kHz 유지. 파형(상승시간) 스코프 확인 전. */
+	clock-frequency = <I2C_BITRATE_FAST>;
 
 	/* AS7341 SMUX RAM 쓰기는 레지스터주소(1) + 데이터(20) = 21바이트를 burst write
 	 * 한다. 드라이버 기본 내부 버퍼(16바이트)를 넘어서 실기에서 -ENOSPC(-28)로
@@ -157,6 +159,6 @@
 &i2c0 {
 	compatible = "nordic,nrf-twim";
 	status = "okay";
-	clock-frequency = <I2C_BITRATE_STANDARD>;
+	clock-frequency = <I2C_BITRATE_FAST>; /* [v1.0.9] i2c1과 동일 */
 	zephyr,concat-buf-size = <32>; /* i2c1과 동일 이유 (SMUX 21바이트 burst write) */
 };

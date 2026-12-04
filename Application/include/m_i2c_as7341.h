@@ -44,10 +44,14 @@ extern "C" {
 #define AS7341_REG_ASTEP_H    0xCB
 #define AS7341_REG_CH0_DATA_L 0x95
 #define AS7341_REG_ID         0x92
+#define AS7341_REG_AZ_CONFIG  0xD6 /* [v1.0.9] auto-zero 빈도(0 = 안 함, 255 = 첫 사이클 전만, 기본) */
+#define AS7341_REG_CONTROL    0xFA /* [v1.0.9] bit2 SP_MAN_AZ = 수동 auto-zero 시작(SP_EN 0에서만) */
 
 #define AS7341_ENABLE_PON     BIT(0)
 #define AS7341_ENABLE_SP_EN   BIT(1)
 #define AS7341_ENABLE_SMUXEN  BIT(4)
+
+#define AS7341_CONTROL_SP_MAN_AZ BIT(2)
 
 #define AS7341_STATUS2_AVALID       BIT(6)
 /* STATUS2(0xA3) 포화 비트 (datasheet DS000504 v3-00 §10, Figure 64 실측 대조 확인,
@@ -89,6 +93,7 @@ typedef struct {
 	const struct device *i2c_dev;
 	bool initialized;
 	uint16_t integration_ms; /* set_integration_time()이 기록, wait_data_ready() AVALID 대기 한도 계산용 */
+	uint8_t gain;            /* [v1.0.8] set_gain()에 요청한 AGAIN 코드 — verify_config() 비교 기준 */
 } m_i2c_as7341_dev_t;
 
 /* dev: 호출부가 소유한 인스턴스 상태. i2c_bus: DEVICE_DT_GET(DT_NODELABEL(i2c0/i2c1)) 결과. */
@@ -103,6 +108,12 @@ module_err_t m_i2c_as7341_init(m_i2c_as7341_dev_t *dev, const struct device *i2c
  */
 module_err_t m_i2c_as7341_set_gain(m_i2c_as7341_dev_t *dev, uint16_t gain);
 module_err_t m_i2c_as7341_set_integration_time(m_i2c_as7341_dev_t *dev, uint16_t integration_ms);
+
+/* [v1.0.8] CFG1(AGAIN)·ATIME을 다시 읽어 마지막으로 요청한 값과 같은지 확인한다(*out_match).
+ * 센서 전원이 순간 끊기면 레지스터가 리셋값(AGAIN 9, ATIME 0, SMUX 기본)으로 돌아가지만 I2C는
+ * 계속 응답해서 통신 오류 기반 복구가 알아채지 못한다(2026-11-20 D2 값 1000 고정 사례).
+ * 읽기 실패면 MODULE_ERR_I2C_TIMEOUT, *out_match는 건드리지 않는다. */
+module_err_t m_i2c_as7341_verify_config(m_i2c_as7341_dev_t *dev, bool *out_match);
 
 /* 새 적분 사이클을 명시적으로 시작한다(SP_EN 재기록) — LED를 켠 "다음"에 호출해야
  * 이번 적분 구간이 LED on 구간과 동기화된다(2026-09-22, architecture.md §11 항목5).
@@ -127,6 +138,25 @@ module_err_t m_i2c_as7341_trigger_measurement(m_i2c_as7341_dev_t *dev);
  * 판정한다.
  */
 module_err_t m_i2c_as7341_wait_data_ready(m_i2c_as7341_dev_t *dev, bool *out_saturated);
+
+/* [v1.0.9] 폴링 간격(us)을 지정하는 wait_data_ready. 기존 wait_data_ready()는 1000us로 이것을 부른다.
+ * 순차 빌드는 적분 끝 직전까지 잔 뒤 짧은 간격으로 폴링해 적분 완료를 빨리 알아챈다(다음 LED 전환 지연 단축). */
+module_err_t m_i2c_as7341_wait_data_ready_poll(m_i2c_as7341_dev_t *dev, uint32_t poll_us,
+					       bool *out_saturated);
+
+/* [v1.0.9] AZ_CONFIG(0xD6) 쓰기. 0 = 자동 auto-zero 안 함(순차 빌드, 수동 auto-zero로 대체). 리셋되면 255로
+ * 돌아가므로 재초기화 뒤 다시 불러야 한다. */
+module_err_t m_i2c_as7341_set_auto_zero(m_i2c_as7341_dev_t *dev, uint8_t nth_iteration);
+
+/* [v1.0.9] SP_EN = 0으로 스펙트럴 엔진을 멈춘다(PON 유지). 데이터 레지스터는 유지된다. */
+module_err_t m_i2c_as7341_stop_measurement(m_i2c_as7341_dev_t *dev);
+
+/* [v1.0.9] 수동 auto-zero. start()가 SP_EN = 0 후 CONTROL.SP_MAN_AZ = 1을 쓰고, 호출부가
+ * AS7341_MANUAL_AZ_WAIT_MS를 기다린 뒤 finish()가 비트를 확인한다. 비트가 남아 있으면 0으로 지우고
+ * *out_self_cleared = false(데이터시트에 자동 해제 여부가 없어 실측 확인용). 두 센서를 같이 쓰면 둘 다
+ * start → 한 번 대기 → 둘 다 finish 순서로 부른다. */
+module_err_t m_i2c_as7341_manual_auto_zero_start(m_i2c_as7341_dev_t *dev);
+module_err_t m_i2c_as7341_manual_auto_zero_finish(m_i2c_as7341_dev_t *dev, bool *out_self_cleared);
 
 /* AVALID 확인 뒤 채널별 raw intensity를 읽는다(3파장 raw_out[NIRS_WAVELENGTH_COUNT]에 채움).
  * SP_EN이 켜진 동안 센서는 다음 적분을 계속하므로, 적분 1회 시간 안에 읽어야 이번 값이다

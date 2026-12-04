@@ -22,7 +22,7 @@ static uint8_t s_config[BLE_PROTO_CONFIG_LEN] = {
 };
 
 /* [v1.0.7] 측정 설정(offset 0-7) 유효성 — LED 0~100%, cycle/active는 MEAS_TIMING_IS_VALID
- * (period > 4 x (active + 슬롯 마진)). TEST_FIXED_TIMING 빌드는 cycle/active를 쓰지 않으므로 LED만 본다. */
+ * (period > 슬롯 수 x (active + 슬롯 마진) + 주기 추가 시간, [v1.0.9] 빌드 방식별 값은 config_app.h). TEST_FIXED_TIMING 빌드는 cycle/active를 쓰지 않으므로 LED만 본다. */
 static bool config_meas_is_valid(const uint8_t *cfg)
 {
 	for (int wl = 0; wl < NIRS_WAVELENGTH_COUNT; wl++) {
@@ -83,10 +83,10 @@ ssize_t m_ble_proto_on_config_write(struct bt_conn *conn, const struct bt_gatt_a
 		memcpy(s_config, in, 8);
 	} else {
 		LOG_WRN("AS7341_CONFIG 측정 설정 거부(적용 안 함): LED1-3=%u/%u/%u%% cycle=%ums active=%ums "
-			"(조건: LED<=100%%, active %u~%ums, cycle>=%ums, cycle > %u x (active + %ums))",
+			"(조건: LED<=100%%, active %u~%ums, cycle>=%ums, cycle > %u x (active + %ums) + %ums)",
 			in[1], in[2], in[3], sys_get_le16(&in[4]), sys_get_le16(&in[6]),
 			MEAS_MIN_INTEGRATION_MS, LIT_SLOT_MAX_INTEGRATION_MS, MEAS_PERIOD_MIN_MS,
-			LIT_SLOTS_PER_CYCLE_MAX, LIT_SLOT_OVERHEAD_MS);
+			LIT_SLOTS_PER_CYCLE_MAX, LIT_SLOT_OVERHEAD_MS, MEAS_CYCLE_EXTRA_MS);
 	}
 	sys_put_le32(sync_tick_ms, &s_config[8]);
 

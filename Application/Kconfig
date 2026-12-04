@@ -15,6 +15,17 @@ config APP_CERT_LED_ONLY
 	  빌드 방법: cert_led_640.conf / cert_led_680.conf / cert_led_980.conf 를
 	  EXTRA_CONF_FILE로 넘긴다.
 
+config APP_LED_SIMULTANEOUS
+	bool "LED 3개 동시 점등 측정 (기본: 파장별 순차 점등)"
+	default n
+	help
+	  [v1.0.9, 2026-12-04] 동시 점등/순차 점등 투트랙 빌드 옵션. n(기본값)이면 순차 점등
+	  (640 -> 680 -> 980 슬롯, AS7341 자동 auto-zero 끔 + 주기당 수동 auto-zero 1번, I2C 400kHz).
+	  y이면 LED 3개를 각자 PWM으로 함께 켜고 적분 1번에 F7/F8/NIR을 읽는다(auto-zero 기본값,
+	  I2C 100kHz). 버전은 같고 BLE 이름·DFU 파일 이름으로 구분한다.
+	  빌드 방법: led_simultaneous.conf 를 EXTRA_CONF_FILE로, led_simultaneous.overlay 를
+	  EXTRA_DTC_OVERLAY_FILE로 넘긴다.
+
 endmenu
 
 source "Kconfig.zephyr"

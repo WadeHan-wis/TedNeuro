@@ -24,7 +24,7 @@ typedef struct {
 	 * 독립 I2C) 실장돼 있어 센서별로 raw intensity를 분리 보존한다. */
 	uint16_t raw[NIR_SENSOR_COUNT][NIRS_WAVELENGTH_COUNT];
 
-	uint16_t gain;             /* AS7341 gain 설정값 (NIR1/NIR2 공용 고정값) */
+	uint16_t gain;             /* [v1.0.8] AS7341 AGAIN 코드 — 하위 바이트 NIR1, 상위 바이트 NIR2 */
 	uint16_t integration_time; /* AS7341 integration time 설정값 (NIR1/NIR2 공용 고정값) */
 	uint16_t led_duty[NIRS_WAVELENGTH_COUNT]; /* LED PWM duty (파장별) */
 

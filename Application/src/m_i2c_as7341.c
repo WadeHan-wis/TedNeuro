@@ -152,9 +152,43 @@ module_err_t m_i2c_as7341_set_gain(m_i2c_as7341_dev_t *dev, uint16_t gain)
 	 * architecture.md §4/§5: 초기 검증 단계에서는 고정값 사용, 채널별 saturation
 	 * 임계 게인은 실측 후 확정 (TODO open-item, §11).
 	 */
-	int err = as7341_reg_write(dev, AS7341_REG_CFG1, (uint8_t)(gain & 0x1F));
+	/* 쓰기 실패해도 요청값을 기록한다 — 레지스터와 달라진 상태를 verify_config()가 잡아 재초기화하게. */
+	dev->gain = (uint8_t)(gain & 0x1F);
+
+	int err = as7341_reg_write(dev, AS7341_REG_CFG1, dev->gain);
 
 	return (err == 0) ? MODULE_ERR_OK : MODULE_ERR_I2C_TIMEOUT;
+}
+
+module_err_t m_i2c_as7341_verify_config(m_i2c_as7341_dev_t *dev, bool *out_match)
+{
+	if (dev == NULL || out_match == NULL) {
+		return MODULE_ERR_INVALID_PARAM;
+	}
+
+	if (!dev->initialized) {
+		return MODULE_ERR_NOT_INITIALIZED;
+	}
+
+	uint8_t cfg1 = 0;
+	uint8_t atime = 0;
+
+	if (as7341_reg_read(dev, AS7341_REG_CFG1, &cfg1) != 0 ||
+	    as7341_reg_read(dev, AS7341_REG_ATIME, &atime) != 0) {
+		return MODULE_ERR_I2C_TIMEOUT;
+	}
+
+	*out_match = ((cfg1 & 0x1F) == dev->gain) && (atime == AS7341_ATIME_FIXED);
+#if !NIRS_LED_SIMULTANEOUS
+	/* [v1.0.9] 순차 빌드는 AZ_CONFIG 0이어야 한다 — 쓰기 실패·리셋으로 255(재트리거마다 auto-zero)면 재초기화 */
+	uint8_t az = 0;
+
+	if (as7341_reg_read(dev, AS7341_REG_AZ_CONFIG, &az) != 0) {
+		return MODULE_ERR_I2C_TIMEOUT;
+	}
+	*out_match = *out_match && (az == 0U);
+#endif
+	return MODULE_ERR_OK;
 }
 
 module_err_t m_i2c_as7341_set_integration_time(m_i2c_as7341_dev_t *dev, uint16_t integration_ms)
@@ -233,6 +267,12 @@ module_err_t m_i2c_as7341_trigger_measurement(m_i2c_as7341_dev_t *dev)
 
 module_err_t m_i2c_as7341_wait_data_ready(m_i2c_as7341_dev_t *dev, bool *out_saturated)
 {
+	return m_i2c_as7341_wait_data_ready_poll(dev, 1000U, out_saturated);
+}
+
+module_err_t m_i2c_as7341_wait_data_ready_poll(m_i2c_as7341_dev_t *dev, uint32_t poll_us,
+					       bool *out_saturated)
+{
 	if (dev == NULL) {
 		return MODULE_ERR_INVALID_PARAM;
 	}
@@ -256,7 +296,15 @@ module_err_t m_i2c_as7341_wait_data_ready(m_i2c_as7341_dev_t *dev, bool *out_sat
 		timeout_ms = AS7341_MEASURE_TIMEOUT_MS;
 	}
 
-	for (uint32_t i = 0; i < timeout_ms; i++) {
+	if (poll_us == 0U) {
+		poll_us = 1U;
+	}
+
+	/* [v1.0.9] 폴링 횟수가 아니라 경과 시간으로 끝낸다 — 짧은 poll_us에서는 1회당 I2C 읽기·tick 올림이 더 걸려
+	 * 횟수 기준이면 실제 대기가 timeout_ms의 몇 배가 된다(watchdog 여유 감소, v1.0.9 리뷰 M1). */
+	int64_t deadline = k_uptime_ticks() + (int64_t)k_ms_to_ticks_ceil64(timeout_ms);
+
+	for (;;) {
 		uint8_t status2 = 0;
 
 		err = as7341_reg_read(dev, AS7341_REG_STATUS2, &status2);
@@ -274,7 +322,10 @@ module_err_t m_i2c_as7341_wait_data_ready(m_i2c_as7341_dev_t *dev, bool *out_sat
 			}
 			break;
 		}
-		k_sleep(K_MSEC(1));
+		if (k_uptime_ticks() >= deadline) {
+			break;
+		}
+		k_sleep(K_USEC(poll_us));
 	}
 
 	if (!valid) {
@@ -321,4 +372,70 @@ module_err_t m_i2c_as7341_read_channels(m_i2c_as7341_dev_t *dev,
 		channels[0], channels[1], channels[2], channels[3], channels[4], channels[5]);
 
 	return MODULE_ERR_OK;
+}
+
+module_err_t m_i2c_as7341_set_auto_zero(m_i2c_as7341_dev_t *dev, uint8_t nth_iteration)
+{
+	if (dev == NULL) {
+		return MODULE_ERR_INVALID_PARAM;
+	}
+
+	if (!dev->initialized) {
+		return MODULE_ERR_NOT_INITIALIZED;
+	}
+
+	return (as7341_reg_write(dev, AS7341_REG_AZ_CONFIG, nth_iteration) == 0) ? MODULE_ERR_OK
+										 : MODULE_ERR_I2C_TIMEOUT;
+}
+
+module_err_t m_i2c_as7341_stop_measurement(m_i2c_as7341_dev_t *dev)
+{
+	if (dev == NULL) {
+		return MODULE_ERR_INVALID_PARAM;
+	}
+
+	if (!dev->initialized) {
+		return MODULE_ERR_NOT_INITIALIZED;
+	}
+
+	return (as7341_reg_write(dev, AS7341_REG_ENABLE, AS7341_ENABLE_PON) == 0) ? MODULE_ERR_OK
+										  : MODULE_ERR_I2C_TIMEOUT;
+}
+
+module_err_t m_i2c_as7341_manual_auto_zero_start(m_i2c_as7341_dev_t *dev)
+{
+	module_err_t err = m_i2c_as7341_stop_measurement(dev); /* DS000504 CONTROL: SP_EN = 0이어야 동작 */
+
+	if (err != MODULE_ERR_OK) {
+		return err;
+	}
+
+	return (as7341_reg_write(dev, AS7341_REG_CONTROL, AS7341_CONTROL_SP_MAN_AZ) == 0)
+		       ? MODULE_ERR_OK
+		       : MODULE_ERR_I2C_TIMEOUT;
+}
+
+module_err_t m_i2c_as7341_manual_auto_zero_finish(m_i2c_as7341_dev_t *dev, bool *out_self_cleared)
+{
+	if (dev == NULL || out_self_cleared == NULL) {
+		return MODULE_ERR_INVALID_PARAM;
+	}
+
+	if (!dev->initialized) {
+		return MODULE_ERR_NOT_INITIALIZED;
+	}
+
+	uint8_t control = 0;
+
+	if (as7341_reg_read(dev, AS7341_REG_CONTROL, &control) != 0) {
+		return MODULE_ERR_I2C_TIMEOUT;
+	}
+
+	*out_self_cleared = ((control & AS7341_CONTROL_SP_MAN_AZ) == 0);
+	if (*out_self_cleared) {
+		return MODULE_ERR_OK;
+	}
+
+	return (as7341_reg_write(dev, AS7341_REG_CONTROL, 0) == 0) ? MODULE_ERR_OK
+								    : MODULE_ERR_I2C_TIMEOUT;
 }

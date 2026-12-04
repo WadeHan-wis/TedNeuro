@@ -20,7 +20,7 @@ extern "C" {
  */
 #define FW_VERSION_MAJOR 1
 #define FW_VERSION_MINOR 0
-#define FW_VERSION_PATCH 7
+#define FW_VERSION_PATCH 9
 
 /* nirs_sample_t.fw_version(uint16_t)에 담기 위한 패킹: MAJOR(4bit)|MINOR(4bit)|PATCH(8bit) */
 #define FW_VERSION_PACKED \
@@ -223,6 +223,14 @@ typedef enum {
  */
 #define AS7341_LOW_SIGNAL_THRESHOLD 10
 
+/* [v1.0.8] 센서별 AS7341 gain(CFG1.AGAIN 코드, 9=256x, 10=512x=최대). 2026-12-03 사용자 결정으로
+ * D2(NIR2, 원거리)만 512x로 올린다. 기준은 D2 값 20 이상(논문 저자 의견). 12/03 수면 측정(50ms 적분)
+ * D2 중앙값은 11/23/24였다. D1은 256x에서 최대 약 9700이라 2배면 움직이는 순간 풀스케일
+ * (ATIME 99 기준 약 17900)에 닿을 수 있어 그대로 둔다. 다크 프레임도 같은 센서 설정으로 재므로
+ * 센서별로 gain이 같게 맞는다. */
+#define AS7341_GAIN_NIR1 9
+#define AS7341_GAIN_NIR2 10
+
 /* --- Ambient light 제거(dark-frame subtraction, 2026-09-28, 비율 2026-09-29 조정) ---
  * lit(정상 측정) 샘플 DARK_FRAME_LIT_INTERVAL개마다 다크 프레임(LED 전부 OFF, 같은
  * gain/ATIME/ASTEP)을 1개 추가로 삽입한다. 다크(주변광+dark current)는 생리신호(맥동)보다
@@ -245,25 +253,58 @@ typedef enum {
  * [v1.0.7] 오버헤드 실측: v1.0.6 수면 데이터(2026-12-02, 적분 50ms)에서 슬롯 1개 68~69ms → 약 19ms.
  * 예전 가정 10ms로는 dark가 붙는 주기가 250ms를 매번 24ms 넘었다. 원인 분해(I2C 약 6ms + 나머지)는 스코프 확인 필요.
  * 상한 250ms: AVALID 대기(적분 + 100ms)가 센서 2개·lit+dark로 겹쳐도 watchdog(4s) 안에 들도록.
+ * [v1.0.9] AVALID 대기는 폴링 횟수가 아니라 경과 시간으로 끊는다(m_i2c_as7341_wait_data_ready_poll()).
  */
+/* [v1.0.9] LED 점등 방식 빌드 옵션(Kconfig APP_LED_SIMULTANEOUS, led_simultaneous.conf) — 버전은 같고 DFU
+ * 파일 이름으로 나눈다(2026-12-04 사용자 결정: 순차 점등은 분석자 확인 전이라 동시 점등과 투트랙).
+ *   순차(기본): 640 → 680 → 980 슬롯을 이어 붙인다. AS7341 자동 auto-zero를 끄고(AZ_CONFIG 0) 주기 끝 쉬는
+ *     시간에 수동 auto-zero를 1번 한다. 적분이 끝나면 곧바로 다음 LED로 바꾸고 다시 트리거해 LED 간 빈
+ *     시간을 줄인다(슬롯 오버헤드 약 19ms → 수 ms, 실측 전 추정). I2C 400kHz(app.overlay).
+ *   동시: LED 3개를 각자 PWM으로 함께 켜고 적분 1번에 F7/F8/NIR을 읽는다. auto-zero는 기본값(슬롯마다),
+ *     I2C 100kHz(led_simultaneous.overlay) — v1.0.7/v1.0.8 슬롯 구조·검증 경로는 그대로 쓴다. */
+#if defined(CONFIG_APP_LED_SIMULTANEOUS)
+#define NIRS_LED_SIMULTANEOUS 1
+#else
+#define NIRS_LED_SIMULTANEOUS 0
+#endif
+
+#if NIRS_LED_SIMULTANEOUS
 #define LIT_SLOT_OVERHEAD_MS 20
+#define LIT_SLOTS_PER_CYCLE_MAX 2 /* lit 1(LED 3개 동시) + dark 1 */
+#define MEAS_CYCLE_EXTRA_MS 0
+#else
+/* [v1.0.9] 순차 슬롯 오버헤드(추정, 스코프 미확인): AVALID 감지 지연(폴링 100us) + LED 전환 + 센서 2개 읽기
+ * (400kHz 약 0.7ms) + 재트리거. 실측 전이라 여유 있게 6ms. */
+#define LIT_SLOT_OVERHEAD_MS 6
 #define LIT_SLOTS_PER_CYCLE_MAX (NIRS_WAVELENGTH_COUNT + 1)
+/* 주기마다 수동 auto-zero 1번(AS7341_MANUAL_AZ_WAIT_MS + I2C) 시간 */
+#define MEAS_CYCLE_EXTRA_MS (AS7341_MANUAL_AZ_WAIT_MS + 2)
+#endif
 #define LIT_SLOT_MAX_INTEGRATION_MS 250
+
+/* [v1.0.9] 수동 auto-zero(CONTROL 0xFA SP_MAN_AZ) 대기. DS000504 AZ_CONFIG: auto-zero typ 15ms. 완료 표시
+ * 비트가 데이터시트에 없어 고정 대기 후 비트를 확인한다.
+ * TODO(open-item): SP_MAN_AZ 자동 해제 여부·완료 시간 실측(architecture.md §11 추가 제안). */
+#define AS7341_MANUAL_AZ_WAIT_MS 20
+/* [v1.0.9] 순차 빌드에서 수동 auto-zero를 몇 주기마다 할지(1 = 매 주기, 쉬는 시간에 하므로 슬롯 간격과 무관) */
+#define MEAS_MANUAL_AZ_INTERVAL_CYCLES 1
 
 /* [v1.0.6] 측정 주기 하한 — RTC tick(100ms)에 한 번 깨어나 그 tick 안의 측정 시각까지만 기다리므로
  * tick보다 짧은 주기는 만들 수 없다. */
 #define MEAS_PERIOD_MIN_MS (1000U / SAMPLE_RATE_HZ)
 
 /* [v1.0.7] cycle(period)/active(적분) 유효 조건 — 슬롯 4개(lit 3 + dark 1)에 슬롯당 마진을 더한 시간보다
- * period가 반드시 커야 한다. 조건을 벗어난 CONFIG는 잘라서 쓰지 않고 통째로 적용하지 않는다(m_ble_proto.c). */
+ * period가 반드시 커야 한다. [v1.0.9] 동시 빌드는 슬롯 2개(lit 1 + dark 1), 순차 빌드는 수동 auto-zero
+ * 시간(MEAS_CYCLE_EXTRA_MS)을 더한다 — 앱 상한 4 x (active + 20)보다 느슨해 앱 값은 그대로 통과한다. 조건을 벗어난 CONFIG는 잘라서 쓰지 않고 통째로 적용하지 않는다(m_ble_proto.c). */
 #define MEAS_MIN_INTEGRATION_MS 10 /* AVALID 뒤 센서 2개를 읽는 약 3ms 동안 다음 적분이 끝나 값이 덮이지 않게 */
 #define MEAS_TIMING_IS_VALID(period_ms, integ_ms)                                                \
 	(((integ_ms) >= MEAS_MIN_INTEGRATION_MS) && ((integ_ms) <= LIT_SLOT_MAX_INTEGRATION_MS) && \
 	 ((period_ms) >= MEAS_PERIOD_MIN_MS) &&                                                   \
-	 ((uint32_t)(period_ms) > (uint32_t)LIT_SLOTS_PER_CYCLE_MAX * ((integ_ms) + LIT_SLOT_OVERHEAD_MS)))
+	 ((uint32_t)(period_ms) >                                                                  \
+	  (uint32_t)LIT_SLOTS_PER_CYCLE_MAX * ((integ_ms) + LIT_SLOT_OVERHEAD_MS) + MEAS_CYCLE_EXTRA_MS))
 
 /* [v1.0.7] 첫 유효 CONFIG 전 기본값(m_i2c.c, m_ble_proto.c read-back 기본값과 같게 유지).
- * 300ms > 4 x (50 + 20) = 280ms. */
+ * 300ms > 4 x (50 + 20) = 280ms(v1.0.8 기준). [v1.0.9] 동시 2 x (50 + 20) = 140ms, 순차 4 x (50 + 6) + 22 = 246ms. */
 #define MEAS_DEFAULT_PERIOD_MS 300
 #define MEAS_DEFAULT_INTEGRATION_MS 50
 

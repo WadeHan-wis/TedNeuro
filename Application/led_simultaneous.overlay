@@ -1,0 +1,10 @@
+/* [v1.0.9, 2026-12-04] 동시 점등 빌드 전용 — I2C를 v1.0.8까지와 같은 100kHz로 둔다(app.overlay는 순차 빌드용 400kHz). */
+#include <zephyr/dt-bindings/i2c/i2c.h>
+
+&i2c0 {
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+};
+
+&i2c1 {
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+};

@@ -990,6 +990,74 @@
     없음). **하드웨어 검증 미실시** — BLE 실측 전류소비 변화(AT-06)는 별도 확인 필요
     (효과가 있더라도 매우 작을 것으로 예상, 리스크 낮은 정정 성격).
 
+## v1.0.9 순차/동시 점등 투트랙 빌드 — 순차는 auto-zero 제거 + 슬롯 이어 붙이기 (2026-12-04, `dev/led_sequential`)
+
+- **배경(사용자 결정 12/04)**: 순차 점등은 물(H₂O) 성분 분석 관점에서 동시 측정 데이터가 아니라 불리할 수 있고, 분석자 확인 전이다.
+  → 동시 점등과 순차 점등을 **같은 버전으로 두 빌드**를 만들고 DFU 파일 이름으로 나눈다.
+- **빌드 옵션**: Kconfig `APP_LED_SIMULTANEOUS`(기본 n = 순차). 동시 빌드는 `led_simultaneous.conf`(EXTRA_CONF_FILE) +
+  `led_simultaneous.overlay`(EXTRA_DTC_OVERLAY_FILE). BLE 이름 `TedNeuro_v1.0.9_SEQ` / `TedNeuro_v1.0.9_SIM`,
+  MCUboot 버전·fw_version(0x1009)은 같다. 부팅 RTT에 `LED 점등 방식: 순차(SEQ)/동시(SIM)` 로그.
+- **순차(SEQ) — TODO 5 적용**
+  - AS7341 `AZ_CONFIG`(0xD6) = 0: SP_EN 재트리거마다 붙던 auto-zero(typ 15ms, DS000504 p39)를 끈다. 재초기화 뒤에도 다시 0으로 쓴다.
+  - 수동 auto-zero(`CONTROL` 0xFA `SP_MAN_AZ`, SP_EN = 0에서만): 부팅 때 1번 + 매 주기 슬롯이 끝난 쉬는 시간에 1번
+    (`AS7341_MANUAL_AZ_WAIT_MS` 20ms 대기, `MEAS_MANUAL_AZ_INTERVAL_CYCLES` 1). 남은 시간이 모자라면 다음 주기로 미룬다.
+    자동 해제 여부가 데이터시트에 없어 대기 후 비트를 읽고 남아 있으면 지운다(첫 1회 로그).
+  - 슬롯 이어 붙이기(`acquire_cycle_seq()`): 적분 완료(AVALID) → LED k off → LED k+1 on → 슬롯 k 읽기 → 두 센서 재트리거.
+    LED는 재트리거 전에 켜서 적분이 항상 LED on 뒤에 시작된다(맥놀이 대응 유지). 읽기는 재트리거 앞
+    (SP_EN 재기록 뒤 결과 레지스터 유지 여부 미확인). 마지막 슬롯 뒤 SP_EN = 0(쉬는 동안 적분 반복 안 함).
+  - AVALID 대기: 적분 끝 3ms(+적분/32) 전까지 잔 뒤 100us 간격 폴링(`m_i2c_as7341_wait_data_ready_poll()`), 예전 1ms 폴링.
+  - I2C 400kHz(`app.overlay`, AS7341 fSCL 최대 400kHz, 풀업 4.7kΩ).
+  - 슬롯 마진 `LIT_SLOT_OVERHEAD_MS` 20 → 6(추정), 유효 조건 `cycle > 4 x (active + 6) + 22`(수동 auto-zero 포함).
+    앱의 `4 x (active + 20)` 상한보다 느슨해 앱 값은 그대로 통과한다.
+  - 센서 실패 처리: 실패한 센서는 남은 슬롯에서 빼고(값 0), 복구(재초기화)는 슬롯이 다 끝나고 LED를 끈 뒤.
+    lit 슬롯에서 실패하면 lit·dark status, dark 슬롯에서만 실패하면 dark status에 기록.
+  - 예상(실측 전): 적분 50ms에서 슬롯 약 68ms → 약 51~53ms, LED 간 빈 시간 약 19ms → 약 1~3ms, LED 켜진 시간 ≈ 적분.
+- **동시(SIM)**: LED 3개를 각자 PWM duty로 함께 켜고 적분 1번에 F7/F8/NIR을 모두 쓴다(파장 섞임 있음, TODO 1·3).
+  나머지는 v1.0.7/v1.0.8 경로 그대로(LED는 적분 동안만, CONFIG 검증, dark 3:1·연기 안전장치, 센서별 gain, 설정 레지스터 복구,
+  끊김 grace). auto-zero 기본값·1ms 폴링·I2C 100kHz 유지. 유효 조건 `cycle > 2 x (active + 20)`(lit 1 + dark 1).
+- 버전: `Application/VERSION` 1.0.9+0, `FW_VERSION_PATCH`=9.
+- **코드 리뷰 반영(2026-12-04, Critical·High 없음, Medium 2건 수정)**
+  - M1: AVALID 대기를 폴링 횟수가 아니라 경과 시간(`k_uptime_ticks()` 마감)으로 끊는다. 100us 폴링에서 1회당 I2C·tick 올림이
+    더해져 실제 대기가 timeout의 약 3배(센서당 약 1.1s)가 되던 문제 — 두 빌드 공통 함수라 SIM도 같이 적용. SEQ는 남은 센서가
+    없으면 남은 슬롯을 기다리지 않고 끝낸다(LED는 마지막에 모두 OFF, timestamp는 그 시점).
+  - M2: SEQ 재초기화 직후 그 센서만 수동 auto-zero 1번(`seq_manual_auto_zero(BIT(idx))`, LED 꺼진 상태에서만 불림). AZ_CONFIG 0이면
+    POR 기본 auto-zero도 막혀 그 주기가 오프셋 보정 없이 나가던 문제. SEQ의 `verify_config()`에 AZ_CONFIG == 0 확인 추가
+    (쓰기 실패로 255가 남으면 다음 주기에 재초기화).
+  - 주석: BUILD_ASSERT 메시지·기본값 주석을 빌드별 조건(`LIT_SLOTS_PER_CYCLE_MAX x (...) + MEAS_CYCLE_EXTRA_MS`)으로 고침.
+  - 반영 안 함(기록만): SP_MAN_AZ 강제 해제 대신 추가 폴링, AVALID 시간 통계 로그, 채널 읽기 0x94(ASTATUS) 래치 시작, SIM 3개 동시 점등 전원 확인.
+- **빌드 검증 완료**: NCS v3.4.0, SEQ `build_v109_seq` / SIM `build_v109_sim`, 앱 코드 경고 없음(기존 UART_CONSOLE Kconfig 경고만).
+  Flash SEQ 76.48% / SIM 75.90%, RAM 92.60%. `.config`·dts 확인: SEQ = I2C 400kHz·`TedNeuro_v1.0.9_SEQ`, SIM = 100kHz·`TedNeuro_v1.0.9_SIM`·
+  `APP_LED_SIMULTANEOUS=y`, 둘 다 `version_MCUBOOT` 1.0.9+0, MCUboot ca20cf437c93da43(v1.0.6~1.0.8과 같음).
+  릴리스 `Application/build_release_v1.0.9/`(README_v1.0.9.md, `TedNeuro_v1.0.9_SEQ_dfu.zip` 76d1cf641777866a, `TedNeuro_v1.0.9_SIM_dfu.zip` 697210ab8a7186bb).
+- **미검증**: 플래시·BLE·센서·스코프 전부. 특히 (1) AZ 끈 뒤 재트리거 직후 적분 시작 지연, (2) 수동 auto-zero 동작·소요 시간,
+  (3) 400kHz 파형, (4) 슬롯 간격 실측(c2_timing), (5) dark·D1 기준값 장시간 안정성(온도), (6) 동시 빌드 파장 섞임 크기.
+
+## v1.0.8 D2(NIR2)만 gain 512x, 센서 설정 레지스터 확인·자동 복구 (2026-12-03, `dev/led_sequential`)
+
+- **배경(실측·결정)**: 12/03 수면 측정(순차 점등, 적분 50ms, LED 저항 51/90/51Ω)에서 D2 중앙값 640/680/980 = 11/23/24.
+  논문 저자 의견에 따라 D2 판단 기준을 "20 이상"으로 하고, PWM을 올리는 대신 **D2 센서 전체 gain만 2배**로 올리기로 함(사용자 결정).
+  순차 점등 유지(동시 점등은 파장 섞임 우려로 보류).
+- **센서별 gain**: 공용 `s_fixed_gain`(9) → `s_sensor_gain[]` = `AS7341_GAIN_NIR1` 9(256x) / `AS7341_GAIN_NIR2` 10(512x, 최대)
+  (`config_app.h`). 부팅 init과 I2C 오류 재초기화 경로 모두 센서별 값으로 다시 적용. 부팅 시 센서별 gain을 로그로 남김.
+  D1은 256x 최대 약 9700(ATIME 99·50ms 풀스케일 약 17900)이라 그대로 둠.
+- **센서 설정 레지스터 확인(신규)**: lit 레코드 시작 전 센서마다 CFG1(AGAIN)·ATIME을 다시 읽어
+  요청값과 다르면 재초기화(`m_i2c_as7341_verify_config()`, `restore_sensor_config_if_lost()`).
+  센서 전원이 순간 끊기면 레지스터가 리셋값(AGAIN 9, ATIME 0)으로 돌아가지만 I2C는 정상이라 기존 복구가 못 잡았다
+  (11/20 D2 1000 고정 사례). D2 512x에서는 리셋되면 값이 조용히 절반이 되므로 추가. 재초기화 실패 시 그 레코드에서
+  해당 센서 제외(status I2C_TIMEOUT, 기존 streak/에스컬레이션 경로 그대로). 읽기 실패 자체는 이어지는 슬롯 측정의 통신 오류 경로에 맡긴다.
+  비용: 레코드마다 1바이트 읽기 4회.
+- **영향 없음 확인(코드 리뷰)**: 다크 프레임은 같은 센서 설정으로 재므로 D2 다크도 512x(앱의 lit−dark 그대로 유효).
+  포화는 하드웨어 ASAT 비트 판정이라 gain과 무관하고, SATURATION/LOW_SIGNAL은 WARNING만 올림(래치 없음).
+  BLE 레코드·프로토콜 변경 없음(`nirs_sample_t.gain`은 하위 바이트 NIR1/상위 바이트 NIR2 코드, BLE로는 안 실림).
+- 버전: `Application/VERSION` 1.0.8+0, `FW_VERSION_PATCH`=8, BLE 이름 `TedNeuro_v1.0.8`.
+- **빌드 검증 완료**: NCS v3.4.0, `west build -b nrf52dk/nrf52832 Application -d build_v108`, 에러·경고 없음(앱 코드),
+  `version_MCUBOOT` 1.0.8+0, Flash 75.80%(v1.0.7 75.59%), RAM 92.60%(92.50%). OTA 파일 `build_v108/dfu_application.zip`.
+  **플래시·BLE 검증 완료(2026-12-03, J-Link 1050233789, 장치 DB:95:E1:A1:32:CB, 미착용 책상 위)**:
+  `west flash -r nrfjprog`(nrfutil 미설치), 부팅 RTT `AS7341(0) gain code=9(256x)` / `AS7341(1) gain code=10(512x)`.
+  PC(bleak)로 40초 연결: VERSION 0x1008, lit 134·dark 44, seq gap 0, dropped 0. RTT `<err>`/`<wrn>` 0건,
+  레지스터 불일치 재초기화 0건(매 레코드 CFG1 되읽기 정상). **미검증**: 착용 상태 D2 count 증가량(미착용이라 lit≈dark, 주변광만),
+  레지스터 복구 경로 실제 동작. OTA 파일은 구글 드라이브 배포 폴더에 `TedNeuro_v1.0.8_dfu.zip`으로 업로드.
+
 ## v1.0.7 앱 CONFIG 사용 복귀, LED는 적분 동안만, 잘못된 CONFIG는 적용 안 함 (2026-12-02, `dev/led_sequential`)
 
 - **배경(실측)**: v1.0.6 수면 데이터(12/02, 5.3시간)의 타임스탬프로 슬롯 1개 68~69ms(적분 50ms + 오버헤드 약 19ms) 확인.

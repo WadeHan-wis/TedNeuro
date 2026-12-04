@@ -18,7 +18,15 @@
 LOG_MODULE_REGISTER(m_i2c, LOG_LEVEL_INF);
 
 static uint32_t s_seq_num;
-static uint16_t s_fixed_gain;
+
+/* [v1.0.8] 센서별 gain(예전 s_fixed_gain 공용 9). NIR_SENSOR_1=D1, NIR_SENSOR_2=D2(DATA1). */
+BUILD_ASSERT(AS7341_GAIN_NIR1 >= 1 && AS7341_GAIN_NIR1 <= 10 && AS7341_GAIN_NIR2 >= 1 &&
+		     AS7341_GAIN_NIR2 <= 10,
+	     "AS7341 AGAIN code must be 1..10 (1x..512x)");
+static const uint8_t s_sensor_gain[NIR_SENSOR_COUNT] = {AS7341_GAIN_NIR1, AS7341_GAIN_NIR2};
+
+/* [v1.0.8] 설정 레지스터가 바뀌어 있어 재초기화한 횟수(센서 조용한 리셋 추정, 로그용) */
+static uint32_t s_config_restore_count[NIR_SENSOR_COUNT];
 static uint16_t s_integration_ms; /* [v1.0.5] ms 단위(= CONFIG active, 클램프 후) */
 
 /* Sensor fault recovery(2026-09-28) — 센서별 연속 I2C 실패 횟수. 성공하면 0으로 리셋. */
@@ -93,11 +101,11 @@ static uint16_t s_led_duty_permille[NIRS_WAVELENGTH_COUNT] = {250, 500, 750};
  * 주기 이상 밀렸으면 다음 배수로 다시 맞춘다. */
 #if TEST_FIXED_TIMING
 BUILD_ASSERT(MEAS_TIMING_IS_VALID(TEST_FIXED_PERIOD_MS, TEST_FIXED_INTEGRATION_MS),
-	     "TEST_FIXED_PERIOD_MS must exceed 4 x (TEST_FIXED_INTEGRATION_MS + LIT_SLOT_OVERHEAD_MS)");
+	     "TEST_FIXED_PERIOD_MS must exceed LIT_SLOTS_PER_CYCLE_MAX x (TEST_FIXED_INTEGRATION_MS + LIT_SLOT_OVERHEAD_MS) + MEAS_CYCLE_EXTRA_MS");
 static uint32_t s_meas_period_ms = TEST_FIXED_PERIOD_MS;
 #else
 BUILD_ASSERT(MEAS_TIMING_IS_VALID(MEAS_DEFAULT_PERIOD_MS, MEAS_DEFAULT_INTEGRATION_MS),
-	     "MEAS_DEFAULT_PERIOD_MS must exceed 4 x (MEAS_DEFAULT_INTEGRATION_MS + LIT_SLOT_OVERHEAD_MS)");
+	     "MEAS_DEFAULT_PERIOD_MS must exceed LIT_SLOTS_PER_CYCLE_MAX x (MEAS_DEFAULT_INTEGRATION_MS + LIT_SLOT_OVERHEAD_MS) + MEAS_CYCLE_EXTRA_MS");
 static uint32_t s_meas_period_ms = MEAS_DEFAULT_PERIOD_MS;
 #endif
 
@@ -205,6 +213,11 @@ static bool apply_pending_ble_config(void)
 	return grid_restarted;
 }
 
+#if !NIRS_LED_SIMULTANEOUS
+#define SEQ_AZ_ALL_SENSORS BIT_MASK(NIR_SENSOR_COUNT)
+static void seq_manual_auto_zero(uint32_t sensor_mask);
+#endif
+
 /* main()에서 호출하지 않는다 — m_i2c_task_entry() 진입 직후 태스크 컨텍스트에서
  * 1회 수행한다 (S2 task_i2c 관례: 드라이버 init은 생성된 task 안에서 진행).
  */
@@ -268,7 +281,7 @@ static module_err_t i2c_init(void)
 	 * 떨어지지 않는지 다음 실기 검증에서 재확인 필요(TODO open-item, architecture.md §11
 	 * 항목5의 gain/ATIME 실측 캘리브레이션과 함께 처리).
 	 */
-	s_fixed_gain = 9;
+	/* [v1.0.8] gain은 센서별(s_sensor_gain, config_app.h AS7341_GAIN_NIR1/2) — D2만 512x. */
 #if TEST_FIXED_TIMING
 	s_integration_ms = TEST_FIXED_INTEGRATION_MS;
 #else
@@ -278,9 +291,19 @@ static module_err_t i2c_init(void)
 		if (!s_as7341_ready[i]) {
 			continue;
 		}
-		m_i2c_as7341_set_gain(&s_as7341[i], s_fixed_gain);
+		m_i2c_as7341_set_gain(&s_as7341[i], s_sensor_gain[i]);
 		m_i2c_as7341_set_integration_time(&s_as7341[i], s_integration_ms);
+#if !NIRS_LED_SIMULTANEOUS
+		m_i2c_as7341_set_auto_zero(&s_as7341[i], 0); /* [v1.0.9] 순차: 주기당 수동 auto-zero로 대체 */
+#endif
+		LOG_INF("AS7341(%d) gain code=%u(%ux) integration=%ums", i, s_sensor_gain[i],
+			1U << (s_sensor_gain[i] - 1U), s_integration_ms);
 	}
+#if !NIRS_LED_SIMULTANEOUS
+	seq_manual_auto_zero(SEQ_AZ_ALL_SENSORS);
+#endif
+	LOG_INF("LED 점등 방식: %s, I2C %s", NIRS_LED_SIMULTANEOUS ? "동시(SIM)" : "순차(SEQ)",
+		NIRS_LED_SIMULTANEOUS ? "100kHz" : "400kHz");
 
 	/* RTC 시작(ticking)은 여기서 하지 않는다 — BLE bt_enable()이 끝난 뒤
 	 * m_i2c_task_entry()에서 시작한다 (아래 sem_ble_init_done 관련 주석 참고).
@@ -369,8 +392,15 @@ static void recover_as7341_or_escalate(int sensor_idx, module_err_t err)
 	if (reinit_err == MODULE_ERR_OK) {
 		/* init()은 gain/integration time을 모르므로(내부적으로 재설정 안 함) 현재
 		 * 설정값을 다시 적용해야 다음 tick부터 정상 측정된다. */
-		m_i2c_as7341_set_gain(&s_as7341[sensor_idx], s_fixed_gain);
+		m_i2c_as7341_set_gain(&s_as7341[sensor_idx], s_sensor_gain[sensor_idx]);
 		m_i2c_as7341_set_integration_time(&s_as7341[sensor_idx], s_integration_ms);
+#if !NIRS_LED_SIMULTANEOUS
+		/* [v1.0.9] 리셋되면 AZ_CONFIG가 255로 돌아가 슬롯마다(재트리거마다) auto-zero가 다시 붙는다 */
+		m_i2c_as7341_set_auto_zero(&s_as7341[sensor_idx], 0);
+		/* AZ_CONFIG 0이면 POR 기본(첫 측정 전 1번) auto-zero도 막히므로, 슬롯 전에 여기서 1번 한다(LED 꺼진
+		 * 상태에서만 불린다 — 주기 시작 설정 확인, 슬롯 종료 뒤 복구). v1.0.9 리뷰 M2. */
+		seq_manual_auto_zero(BIT(sensor_idx));
+#endif
 		LOG_WRN("AS7341(%d) I2C fault 복구 성공(재초기화, 직전 streak=%u)", sensor_idx,
 			s_i2c_fault_streak[sensor_idx]);
 		s_i2c_fault_streak[sensor_idx] = 0;
@@ -386,8 +416,41 @@ static void recover_as7341_or_escalate(int sensor_idx, module_err_t err)
 	}
 }
 
-#define MEAS_SLOT_DARK (-1)
+/* [v1.0.8] 레코드 시작 전(LED 꺼진 상태) 센서 설정 레지스터를 다시 읽어, 리셋값으로 돌아가 있으면
+ * 재초기화한다(m_i2c_as7341_verify_config() 참고). D2를 512x로 올린 뒤에는 리셋되면 기본 256x로
+ * 돌아가 값이 조용히 절반이 되므로 측정 데이터만으로는 구분할 수 없다. 읽기 자체가 실패하면 넘어간다
+ * — 이어지는 슬롯 측정이 통신 오류로 잡아 기존 경로로 복구한다. false = 재초기화 실패(이번 레코드에서 제외). */
+static bool restore_sensor_config_if_lost(int sensor_idx)
+{
+	bool match = true;
 
+	if (m_i2c_as7341_verify_config(&s_as7341[sensor_idx], &match) != MODULE_ERR_OK || match) {
+		return true;
+	}
+
+	s_config_restore_count[sensor_idx]++;
+	LOG_WRN("AS7341(%d) 설정 레지스터 불일치(센서 리셋 추정) — 재초기화 (누적 %u회)", sensor_idx,
+		s_config_restore_count[sensor_idx]);
+	recover_as7341_or_escalate(sensor_idx, MODULE_ERR_I2C_TIMEOUT);
+
+	return s_i2c_fault_streak[sensor_idx] == 0;
+}
+
+#define MEAS_SLOT_DARK (-1)
+#define MEAS_SLOT_ALL  (-2) /* [v1.0.9] 동시 빌드: LED 3개를 각자 duty로 함께 켠다 */
+
+static void fill_record_header(nirs_sample_t *sample, bool dark)
+{
+	/* [v1.0.8] 하위 바이트 = NIR1, 상위 바이트 = NIR2 AGAIN 코드(BLE 레코드에는 실리지 않음) */
+	sample->gain = (uint16_t)s_sensor_gain[NIR_SENSOR_1] |
+		       ((uint16_t)s_sensor_gain[NIR_SENSOR_2] << 8);
+	sample->integration_time = s_integration_ms; /* [v1.0.5] ms 단위 (BLE 레코드에는 없음) */
+	sample->battery_pct = 0; /* TODO(open-item): Battery 모듈 미구현 */
+	sample->fw_version = FW_VERSION_PACKED;
+	sample->is_dark = dark;
+}
+
+#if NIRS_LED_SIMULTANEOUS
 /* 슬롯 1개 측정. sensor_ok[i]가 true인 센서만 쓴다. NIR1/NIR2를 먼저 둘 다 트리거해서 적분이
  * 동시에 진행되게 한 뒤 순서대로 기다린다 — 센서별로 번갈아 하면 적분 대기시간이 순차로 더해져
  * 의도한 측정 주기(Cycle)보다 느려짐(v0.1.23, m_i2c_as7341.h 참고).
@@ -403,7 +466,11 @@ static void measure_slot(int wl, nirs_sample_t *sample, bool sensor_ok[NIR_SENSO
 	module_err_t err[NIR_SENSOR_COUNT];
 	bool saturated[NIR_SENSOR_COUNT];
 
-	if (wl != MEAS_SLOT_DARK) {
+	if (wl == MEAS_SLOT_ALL) {
+		for (int w = 0; w < NIRS_WAVELENGTH_COUNT; w++) {
+			m_i2c_led_set_duty((nirs_wavelength_t)w, s_led_duty_permille[w]);
+		}
+	} else if (wl != MEAS_SLOT_DARK) {
 		m_i2c_led_set_duty((nirs_wavelength_t)wl, s_led_duty_permille[wl]);
 	}
 
@@ -421,7 +488,9 @@ static void measure_slot(int wl, nirs_sample_t *sample, bool sensor_ok[NIR_SENSO
 		}
 	}
 
-	if (wl != MEAS_SLOT_DARK) {
+	if (wl == MEAS_SLOT_ALL) {
+		m_i2c_led_all_off();
+	} else if (wl != MEAS_SLOT_DARK) {
 		m_i2c_led_set_duty((nirs_wavelength_t)wl, 0);
 	}
 
@@ -447,16 +516,10 @@ static void measure_slot(int wl, nirs_sample_t *sample, bool sensor_ok[NIR_SENSO
 	}
 }
 
-static void fill_record_header(nirs_sample_t *sample, bool dark)
-{
-	sample->gain = s_fixed_gain;
-	sample->integration_time = s_integration_ms; /* [v1.0.5] ms 단위 (BLE 레코드에는 없음) */
-	sample->battery_pct = 0; /* TODO(open-item): Battery 모듈 미구현 */
-	sample->fw_version = FW_VERSION_PACKED;
-	sample->is_dark = dark;
-}
 
-/* [v1.0.5] cycle 시작 시 640 → 680 → 980 슬롯을 이어서 측정해 레코드 1개를 만든다. 슬롯마다
+/* [v1.0.9] 동시 빌드 전용 — LED 3개를 각자 duty로 함께 켜고 적분 1번으로 레코드 1개를 만든다. 순차 빌드는
+ * acquire_cycle_seq()를 쓴다. 아래는 v1.0.5~v1.0.8 순차 슬롯 설명(센서 실패·복구 규칙은 그대로 따른다):
+ * [v1.0.5] cycle 시작 시 640 → 680 → 980 슬롯을 이어서 측정해 레코드 1개를 만든다. 슬롯마다
  * LED 1개만 켜고 CONFIG active(ms)만큼 센서 2개를 동시에 적분한 뒤 켠 LED의 파장 채널 값만
  * 가져온다(다른 LED 빛이 섞이지 않음, 2026-11-27 사용자 결정). timestamp는 980 슬롯 끝 기준이라
  * 680은 슬롯 1개, 640은 슬롯 2개 앞선 값이다. 레코드는 0으로 시작해서, 도중에 실패한 센서의
@@ -465,22 +528,25 @@ static void acquire_lit_record(nirs_sample_t *sample)
 {
 	bool sensor_ok[NIR_SENSOR_COUNT];
 	bool hw_saturated[NIR_SENSOR_COUNT] = {false};
-	uint16_t slot_raw[NIR_SENSOR_COUNT][NIRS_WAVELENGTH_COUNT];
 
 	memset(sample, 0, sizeof(*sample));
 	sample->status = MODULE_ERR_OK;
 	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
 		sensor_ok[i] = s_as7341_ready[i];
+		if (sensor_ok[i] && !restore_sensor_config_if_lost(i)) {
+			sample->status = MODULE_ERR_I2C_TIMEOUT;
+			sensor_ok[i] = false;
+		}
 	}
 
+	/* [v1.0.9] 동시 빌드: LED 3개를 함께 켜고 적분 1번에 F7/F8/NIR을 모두 쓴다(파장 섞임 있음 — TODO 1·3). */
 	for (int wl = 0; wl < NIRS_WAVELENGTH_COUNT; wl++) {
 		sample->led_duty[wl] = s_led_duty_permille[wl];
-		measure_slot(wl, sample, sensor_ok, slot_raw, hw_saturated);
-
-		for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
-			if (sensor_ok[i]) {
-				sample->raw[i][wl] = slot_raw[i][wl];
-			}
+	}
+	measure_slot(MEAS_SLOT_ALL, sample, sensor_ok, sample->raw, hw_saturated);
+	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		if (!sensor_ok[i]) {
+			memset(sample->raw[i], 0, sizeof(sample->raw[i]));
 		}
 	}
 
@@ -526,6 +592,280 @@ static void acquire_dark_sample(nirs_sample_t *sample)
 	measure_slot(MEAS_SLOT_DARK, sample, sensor_ok, sample->raw, hw_saturated);
 	sample->timestamp_ms = m_ctrl_get_shared_tick_ms();
 }
+#else
+/* [v1.0.9] 순차 빌드 — 슬롯을 이어 붙여 LED 간 빈 시간을 줄인다(2026-12-04 사용자 지시, TODO 5).
+ * AZ_CONFIG = 0이라 SP_EN 0 → 1 재트리거 직후 바로 적분이 시작된다(auto-zero 약 15ms 없음). 슬롯 k의 적분이
+ * 끝나면(AVALID) LED k off → LED k+1 on → 슬롯 k 채널 읽기 → 두 센서 재트리거 순서로 진행한다.
+ * - 읽기를 재트리거 앞에 둔다: SP_EN 재기록 뒤 이전 결과 레지스터가 남는지 데이터시트로 확인하지 못했다.
+ *   AVALID 직후 센서는 SP_EN = 1이라 다음 적분을 이미 시작하지만, 그 값은 재트리거로 버린다.
+ * - LED k+1은 재트리거 전에 켠다 — 적분 구간이 항상 LED on 뒤에 시작된다(v0.1.x 맥놀이 문제 대응 유지).
+ * - 실패한 센서는 남은 슬롯에서 빼고(값 0), 복구(재초기화)는 모든 슬롯이 끝나고 LED를 끈 뒤에 한다.
+ * TODO(open-item): 재트리거 직후 적분 시작 지연, LED 점등·적분 구간 일치(스코프) 실측 확인. */
+#define SEQ_AVALID_POLL_US   100U
+#define SEQ_AVALID_EARLY_US  3000U /* 적분 끝 이만큼 앞에서 깨어 폴링 시작(+ 적분의 1/32, 센서 클럭 오차 여유) */
+
+static uint32_t s_manual_az_cycle_count;   /* 마지막 수동 auto-zero 뒤 지난 주기 수 */
+static uint32_t s_manual_az_skip_count;    /* 시간 부족으로 수동 auto-zero를 미룬 횟수(로그용) */
+static bool s_manual_az_not_cleared_logged; /* SP_MAN_AZ 자동 해제 안 됨을 한 번만 로그 */
+
+static void seq_led_set(int wl, bool on)
+{
+	if (wl != MEAS_SLOT_DARK) {
+		m_i2c_led_set_duty((nirs_wavelength_t)wl, on ? s_led_duty_permille[wl] : 0U);
+	}
+}
+
+/* 트리거 시각(trig_ticks) 기준 적분 끝 직전까지 잔다 — 1ms 폴링 대신 짧은 간격 폴링을 쓰기 위한 준비. */
+static void seq_sleep_until_near_avalid(int64_t trig_ticks)
+{
+	int64_t integ_us = (int64_t)s_integration_ms * 1000;
+	int64_t sleep_us = integ_us - (int64_t)SEQ_AVALID_EARLY_US - (integ_us / 32);
+
+	if (sleep_us <= 0) {
+		return;
+	}
+
+	int64_t remain = trig_ticks + (int64_t)k_us_to_ticks_floor64((uint64_t)sleep_us) - k_uptime_ticks();
+
+	if (remain > 0) {
+		k_sleep(K_TICKS(remain));
+	}
+}
+
+static void seq_mark_failed(int sensor_idx, module_err_t err, bool sensor_ok[NIR_SENSOR_COUNT],
+			    module_err_t fail_err[NIR_SENSOR_COUNT], int fail_slot[NIR_SENSOR_COUNT],
+			    int slot_idx)
+{
+	sensor_ok[sensor_idx] = false;
+	fail_err[sensor_idx] = err;
+	fail_slot[sensor_idx] = slot_idx;
+}
+
+/* 주기 1개(640 → 680 → 980 [+ dark])를 이어서 측정해 lit 레코드(와 dark 레코드)를 만든다. lit timestamp는
+ * 980 슬롯 읽기 직후, dark timestamp는 dark 슬롯 읽기 직후. dark의 seq_num은 같은 주기 lit의 seq_num이다. */
+static void acquire_cycle_seq(nirs_sample_t *lit, nirs_sample_t *dark, bool with_dark)
+{
+	int slots[LIT_SLOTS_PER_CYCLE_MAX];
+	int slot_count = 0;
+	bool sensor_ok[NIR_SENSOR_COUNT];
+	module_err_t fail_err[NIR_SENSOR_COUNT];
+	int fail_slot[NIR_SENSOR_COUNT];
+	bool hw_saturated[NIR_SENSOR_COUNT] = {false};
+	uint16_t slot_raw[NIR_SENSOR_COUNT][NIRS_WAVELENGTH_COUNT];
+
+	for (int wl = 0; wl < NIRS_WAVELENGTH_COUNT; wl++) {
+		slots[slot_count++] = wl;
+	}
+	if (with_dark) {
+		slots[slot_count++] = MEAS_SLOT_DARK;
+	}
+
+	memset(lit, 0, sizeof(*lit));
+	lit->status = MODULE_ERR_OK;
+	if (with_dark) {
+		memset(dark, 0, sizeof(*dark));
+		dark->status = MODULE_ERR_OK;
+	}
+
+	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		fail_err[i] = MODULE_ERR_OK;
+		fail_slot[i] = -1;
+		sensor_ok[i] = s_as7341_ready[i];
+		if (sensor_ok[i] && !restore_sensor_config_if_lost(i)) {
+			lit->status = MODULE_ERR_I2C_TIMEOUT;
+			if (with_dark) {
+				dark->status = MODULE_ERR_I2C_TIMEOUT;
+			}
+			sensor_ok[i] = false;
+		}
+	}
+
+	for (int wl = 0; wl < NIRS_WAVELENGTH_COUNT; wl++) {
+		lit->led_duty[wl] = s_led_duty_permille[wl];
+	}
+
+	seq_led_set(slots[0], true);
+
+	int64_t trig_ticks = k_uptime_ticks();
+
+	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		if (sensor_ok[i]) {
+			module_err_t err = m_i2c_as7341_trigger_measurement(&s_as7341[i]);
+
+			if (err != MODULE_ERR_OK) {
+				seq_mark_failed(i, err, sensor_ok, fail_err, fail_slot, 0);
+			}
+		}
+	}
+
+	for (int k = 0; k < slot_count; k++) {
+		bool saturated[NIR_SENSOR_COUNT] = {false};
+		bool last = (k + 1 == slot_count);
+		bool any_ok = false;
+
+		for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+			any_ok = any_ok || sensor_ok[i];
+		}
+		if (!any_ok) {
+			/* 남은 센서가 없으면 남은 슬롯을 기다리지 않는다(watchdog 여유, v1.0.9 리뷰 M1) */
+			break;
+		}
+
+		seq_sleep_until_near_avalid(trig_ticks);
+
+		for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+			if (sensor_ok[i]) {
+				module_err_t err = m_i2c_as7341_wait_data_ready_poll(
+					&s_as7341[i], SEQ_AVALID_POLL_US, &saturated[i]);
+
+				if (err != MODULE_ERR_OK) {
+					seq_mark_failed(i, err, sensor_ok, fail_err, fail_slot, k);
+				}
+			}
+		}
+
+		seq_led_set(slots[k], false);
+		if (!last) {
+			seq_led_set(slots[k + 1], true);
+		}
+
+		for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+			if (sensor_ok[i]) {
+				module_err_t err = m_i2c_as7341_read_channels(&s_as7341[i], slot_raw[i]);
+
+				if (err != MODULE_ERR_OK) {
+					seq_mark_failed(i, err, sensor_ok, fail_err, fail_slot, k);
+				}
+			}
+		}
+
+		if (!last) {
+			trig_ticks = k_uptime_ticks();
+			for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+				if (sensor_ok[i]) {
+					module_err_t err = m_i2c_as7341_trigger_measurement(&s_as7341[i]);
+
+					if (err != MODULE_ERR_OK) {
+						seq_mark_failed(i, err, sensor_ok, fail_err, fail_slot,
+								k + 1);
+					}
+				}
+			}
+		}
+
+		/* 이번 슬롯 값은 읽기까지 성공한 센서만 쓴다(재트리거 실패는 다음 슬롯 실패로 셈). */
+		for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+			bool slot_ok = sensor_ok[i] || (fail_slot[i] > k);
+
+			if (!slot_ok) {
+				continue;
+			}
+			if (slots[k] == MEAS_SLOT_DARK) {
+				memcpy(dark->raw[i], slot_raw[i], sizeof(dark->raw[i]));
+			} else {
+				lit->raw[i][slots[k]] = slot_raw[i][slots[k]];
+				hw_saturated[i] = hw_saturated[i] || saturated[i];
+			}
+		}
+
+		if (slots[k] == MEAS_SLOT_DARK) {
+			dark->timestamp_ms = m_ctrl_get_shared_tick_ms();
+		} else if (slots[k] == NIRS_WAVELENGTH_COUNT - 1) {
+			lit->timestamp_ms = m_ctrl_get_shared_tick_ms();
+		}
+	}
+
+	/* 다음 주기까지 엔진을 멈춘다(쉬는 동안 적분 반복 안 함, 수동 auto-zero 전제 조건 SP_EN = 0). */
+	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		if (sensor_ok[i]) {
+			module_err_t err = m_i2c_as7341_stop_measurement(&s_as7341[i]);
+
+			if (err != MODULE_ERR_OK) {
+				seq_mark_failed(i, err, sensor_ok, fail_err, fail_slot, slot_count);
+			}
+		}
+	}
+	m_i2c_led_all_off();
+
+	if (lit->timestamp_ms == 0U) {
+		lit->timestamp_ms = m_ctrl_get_shared_tick_ms();
+	}
+	if (with_dark && dark->timestamp_ms == 0U) {
+		dark->timestamp_ms = m_ctrl_get_shared_tick_ms();
+	}
+
+	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		if (fail_err[i] == MODULE_ERR_OK) {
+			if (s_as7341_ready[i] && sensor_ok[i]) {
+				s_i2c_fault_streak[i] = 0;
+			}
+			continue;
+		}
+		if (fail_slot[i] < NIRS_WAVELENGTH_COUNT) {
+			lit->status = fail_err[i];
+		}
+		if (with_dark && fail_slot[i] <= NIRS_WAVELENGTH_COUNT) {
+			dark->status = fail_err[i];
+		}
+		recover_as7341_or_escalate(i, fail_err[i]);
+	}
+
+	lit->seq_num = s_seq_num++;
+	fill_record_header(lit, false);
+
+	if (lit->status == MODULE_ERR_OK) {
+		module_err_t sanity_err = check_sensor_sanity(lit, hw_saturated);
+
+		if (sanity_err != MODULE_ERR_OK) {
+			lit->status = sanity_err;
+			LOG_WRN("센서 sanity check 실패: %s (§11 항목6-[4] 실기 검증용 가시화, 2026-09-18)",
+				sanity_err == MODULE_ERR_SENSOR_SATURATION ? "SATURATION" : "LOW_SIGNAL");
+			m_ctrl_report_error(sanity_err);
+		}
+	}
+
+	if (with_dark) {
+		dark->seq_num = lit->seq_num;
+		fill_record_header(dark, true);
+	}
+}
+
+/* 수동 auto-zero(온도 보정) — LED가 모두 꺼진 쉬는 시간에만 부른다. 실패는 로그만 남기고 넘어간다(이어지는
+ * 슬롯 측정이 통신 오류로 잡아 기존 복구 경로로 처리한다). */
+static void seq_manual_auto_zero(uint32_t sensor_mask)
+{
+	bool started[NIR_SENSOR_COUNT] = {false};
+	bool any = false;
+
+	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		if ((sensor_mask & BIT(i)) != 0U && s_as7341_ready[i] &&
+		    m_i2c_as7341_manual_auto_zero_start(&s_as7341[i]) == MODULE_ERR_OK) {
+			started[i] = true;
+			any = true;
+		}
+	}
+
+	if (!any) {
+		return;
+	}
+
+	k_sleep(K_MSEC(AS7341_MANUAL_AZ_WAIT_MS));
+
+	for (int i = 0; i < NIR_SENSOR_COUNT; i++) {
+		bool self_cleared = true;
+
+		if (!started[i] ||
+		    m_i2c_as7341_manual_auto_zero_finish(&s_as7341[i], &self_cleared) != MODULE_ERR_OK) {
+			continue;
+		}
+		if (!self_cleared && !s_manual_az_not_cleared_logged) {
+			s_manual_az_not_cleared_logged = true;
+			LOG_INF("AS7341(%d) SP_MAN_AZ가 %ums 뒤에도 1 — 자동 해제 안 됨, 직접 0으로 지움(1회만 로그)",
+				i, AS7341_MANUAL_AZ_WAIT_MS);
+		}
+	}
+}
+#endif /* NIRS_LED_SIMULTANEOUS */
 
 /* BLE 연결 즉시 측정 시퀀스로 전환한다(v1.0.3, 연결 직후 10회 점멸 제거 — 사용자 결정).
  * 다음 tick 이후 첫 주기 배수를 다음 측정 시각으로 잡아 측정 시작이 공유 tick의 주기 배수에
@@ -737,6 +1077,7 @@ void m_i2c_task_entry(void *p1, void *p2, void *p3)
 				/* 예정 시각보다 늦게 시작했으면(직전 주기 초과) 그만큼 이번 주기의 남은 시간이 줄어든다 */
 				uint32_t late_ms = (wait_ms < 0) ? (uint32_t)(-wait_ms) : 0U;
 
+#if NIRS_LED_SIMULTANEOUS
 				acquire_lit_record(&sample);
 
 				module_err_t err = m_i2c_ring_buffer_push(&sample);
@@ -783,6 +1124,70 @@ void m_i2c_task_entry(void *p1, void *p2, void *p3)
 						m_ctrl_report_error(dark_err);
 					}
 				}
+
+#else
+				/* [v1.0.9] 순차 빌드: dark를 넣을지 주기 시작 전에 정한다(슬롯을 이어 붙이므로). 나머지 규칙
+				 * (lit 3개마다 1개, 시간이 부족하면 다음 주기로 미룸)은 동시 빌드·v1.0.8과 같다. */
+				if (s_dark_frame_tick_counter < DARK_FRAME_LIT_INTERVAL) {
+					s_dark_frame_tick_counter++;
+				}
+
+				uint32_t seq_need_ms = late_ms + (uint32_t)LIT_SLOTS_PER_CYCLE_MAX *
+								 (s_integration_ms + LIT_SLOT_OVERHEAD_MS);
+				bool dark_due = (s_dark_frame_tick_counter >= DARK_FRAME_LIT_INTERVAL);
+				bool with_dark = dark_due && (seq_need_ms < s_meas_period_ms);
+
+				if (dark_due && !with_dark) {
+					s_dark_deferred_count++;
+					if (s_dark_deferred_count == 1U || (s_dark_deferred_count % 100U) == 0U) {
+						LOG_WRN("dark 다음 주기로 연기: 늦게 시작 %ums, 주기 %ums (누적 %u회)",
+							late_ms, s_meas_period_ms, s_dark_deferred_count);
+					}
+				}
+
+				nirs_sample_t dark_sample;
+
+				acquire_cycle_seq(&sample, &dark_sample, with_dark);
+
+				module_err_t err = m_i2c_ring_buffer_push(&sample);
+
+				if (err == MODULE_ERR_RING_BUFFER_OVERFLOW) {
+					LOG_WRN("Ring buffer overflow, dropped_count=%u (§11 항목6-[4] 실기 "
+						"검증용 가시화, 2026-09-18)",
+						m_i2c_ring_buffer_get_dropped_count());
+					m_ctrl_report_error(err);
+				}
+
+				if (with_dark) {
+					s_dark_frame_tick_counter = 0;
+
+					module_err_t dark_err = m_i2c_ring_buffer_push(&dark_sample);
+
+					if (dark_err == MODULE_ERR_RING_BUFFER_OVERFLOW) {
+						LOG_WRN("Ring buffer overflow(dark), dropped_count=%u",
+							m_i2c_ring_buffer_get_dropped_count());
+						m_ctrl_report_error(dark_err);
+					}
+				}
+
+				/* 수동 auto-zero는 슬롯이 다 끝난 쉬는 시간에 한다 — 남은 시간이 모자라면 다음 주기로 미룬다
+				 * (슬롯 간격·주기 그리드에는 영향 없음). */
+				s_manual_az_cycle_count++;
+				if (s_manual_az_cycle_count >= MEAS_MANUAL_AZ_INTERVAL_CYCLES) {
+					uint32_t elapsed_ms = late_ms + (k_uptime_get_32() - cycle_start_ms);
+
+					if (elapsed_ms + MEAS_CYCLE_EXTRA_MS < s_meas_period_ms) {
+						seq_manual_auto_zero(SEQ_AZ_ALL_SENSORS);
+						s_manual_az_cycle_count = 0;
+					} else {
+						s_manual_az_skip_count++;
+						if (s_manual_az_skip_count == 1U || (s_manual_az_skip_count % 100U) == 0U) {
+							LOG_WRN("수동 auto-zero 다음 주기로 연기: %ums 경과, 주기 %ums (누적 %u회)",
+								elapsed_ms, s_meas_period_ms, s_manual_az_skip_count);
+						}
+					}
+				}
+#endif
 
 				/* 다음 측정 시각. 이번 측정이 주기 이상 밀렸으면(긴 오류 복구 등) 다음 배수로 다시
 				 * 맞추고, 조금 넘친 정도면 그대로 두어 다음 tick에서 바로 측정해 그리드로 돌아온다.
